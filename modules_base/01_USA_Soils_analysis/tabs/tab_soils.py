@@ -12,7 +12,6 @@ import warnings
 
 import folium
 import geopandas as gpd
-import matplotlib.cm as cm_mpl
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -312,11 +311,12 @@ def _build_unified_map(layer_key, gdf_clipped, gdf_field, df_texture, gdf_wpavg)
     if layer_col == "__texture__":
         gdf_render = gdf_clipped[["mukey", "musym", "geometry"]].copy()
         gdf_render["mukey"] = gdf_render["mukey"].astype(str)
-        if not df_texture.empty:
-            dom = (
-                df_texture.sort_values("pct", ascending=False)
-                .drop_duplicates("mukey")[["mukey", "texture"]]
-            )
+        if df_texture is not None and not df_texture.empty and {"mukey", "texture"}.issubset(df_texture.columns):
+            df_t = df_texture.copy()
+            if "pct" in df_t.columns:
+                df_t["pct"] = pd.to_numeric(df_t["pct"], errors="coerce").fillna(0.0)
+                df_t = df_t.sort_values("pct", ascending=False)
+            dom = df_t.drop_duplicates("mukey")[["mukey", "texture"]].copy()
             dom["mukey"] = dom["mukey"].astype(str)
             gdf_render = gdf_render.merge(dom, on="mukey", how="left").fillna({"texture": "No Data"})
         else:
@@ -336,9 +336,14 @@ def _build_unified_map(layer_key, gdf_clipped, gdf_field, df_texture, gdf_wpavg)
     elif layer_col == "__mukey__":
         gdf_render = gdf_clipped[["mukey", "musym", "geometry"]].copy()
         mukeys = gdf_render["mukey"].unique().tolist()
-        cmap   = cm_mpl.get_cmap("tab20", len(mukeys))
+        tab20 = [
+            "#1f77b4", "#aec7e8", "#ff7f0e", "#ffbb78", "#2ca02c",
+            "#98df8a", "#d62728", "#ff9896", "#9467bd", "#c5b0d5",
+            "#8c564b", "#c49c94", "#e377c2", "#f7b6d2", "#7f7f7f",
+            "#c7c7c7", "#bcbd22", "#dbdb8d", "#17becf", "#9edae5",
+        ]
         mukey_colors = {
-            mk: "#{:02x}{:02x}{:02x}".format(*[int(v * 255) for v in cmap(i)[:3]])
+            mk: tab20[i % len(tab20)]
             for i, mk in enumerate(mukeys)
         }
         for mukey, group in gdf_render.groupby("mukey"):
@@ -367,13 +372,22 @@ def _build_unified_map(layer_key, gdf_clipped, gdf_field, df_texture, gdf_wpavg)
         if valid.empty:
             return m
         vmin, vmax = valid.min(), valid.max()
-        cmap = cm_mpl.get_cmap("RdYlGn_r")
+        rdylgn_r_stops = [
+            (0.00, (0, 104, 55)),
+            (0.25, (102, 189, 99)),
+            (0.50, (255, 255, 191)),
+            (0.75, (244, 109, 67)),
+            (1.00, (165, 0, 38)),
+        ]
 
         def _color(val):
             if pd.isna(val): return "#AAAAAA"
-            norm = (val - vmin) / (vmax - vmin + 1e-9)
-            r, g, b, _ = cmap(norm)
-            return "#{:02x}{:02x}{:02x}".format(int(r * 255), int(g * 255), int(b * 255))
+            norm = float(np.clip((val - vmin) / (vmax - vmin + 1e-9), 0.0, 1.0))
+            pos = [s[0] for s in rdylgn_r_stops]
+            r = int(np.interp(norm, pos, [s[1][0] for s in rdylgn_r_stops]))
+            g = int(np.interp(norm, pos, [s[1][1] for s in rdylgn_r_stops]))
+            b = int(np.interp(norm, pos, [s[1][2] for s in rdylgn_r_stops]))
+            return f"#{r:02x}{g:02x}{b:02x}"
 
         gdf_num["color"]     = gdf_num["value"].apply(_color)
         gdf_num["value_str"] = gdf_num["value"].apply(
@@ -469,6 +483,33 @@ def _profile_chart(df_horizons, musym_map, selected_mukeys, variable_label, vari
     return fig
 
 
+def _derive_texture_from_horizons(df_horizons: pd.DataFrame) -> pd.DataFrame:
+    """Fallback: build dominant surface texture table directly from `df_horizons`."""
+    cols_out = ["mukey", "pct", "sand", "silt", "clay", "texture"]
+    if df_horizons is None or df_horizons.empty:
+        return pd.DataFrame(columns=cols_out)
+    req = {"mukey", "comppct_r", "hzdept_r", "sandtotal_r", "silttotal_r", "claytotal_r"}
+    if not req.issubset(df_horizons.columns):
+        return pd.DataFrame(columns=cols_out)
+    df_top = (
+        df_horizons.sort_values(["mukey", "comppct_r", "hzdept_r"], ascending=[True, False, True])
+        .drop_duplicates("mukey")
+        .copy()
+    )
+    rows = []
+    for _, r in df_top.iterrows():
+        s, si, c = r["sandtotal_r"], r["silttotal_r"], r["claytotal_r"]
+        rows.append({
+            "mukey": str(r["mukey"]),
+            "pct": float(r["comppct_r"]) if pd.notna(r["comppct_r"]) else 0.0,
+            "sand": s,
+            "silt": si,
+            "clay": c,
+            "texture": get_texture_class(s, si, c),
+        })
+    return pd.DataFrame(rows, columns=cols_out)
+
+
 # ── Main render ────────────────────────────────────────────────────────────
 
 def render(state: dict):
@@ -501,8 +542,9 @@ def render(state: dict):
         active_geom, active_gdf, active_label = field_geoms[0][1], field_geoms[0][2], field_geoms[0][0]
 
     cache_key = str(active_geom.bounds)
+    gdf_clipped = state.get("gdf_clipped")
 
-    if state.get("soil_cache_key") != cache_key:
+    if state.get("soil_cache_key") != cache_key or gdf_clipped is None:
         with st.spinner("📡 Downloading soil polygons (USDA WFS)…"):
             try:
                 gdf_clipped = fetch_wfs_soils(active_geom)
@@ -514,34 +556,52 @@ def render(state: dict):
                 st.error(f"WFS Error: {e}")
                 return
 
-    gdf_clipped = state["gdf_clipped"]
-    mukeys_str  = build_mukeys_str(gdf_clipped["mukey"])
-    musym_map   = (
+    if gdf_clipped is None or gdf_clipped.empty:
+        st.warning("⚠️ No USDA-NRCS soil polygons found inside the selected AOI.")
+        return
+
+    mukeys_str = build_mukeys_str(gdf_clipped["mukey"])
+    musym_map  = (
         gdf_clipped[["mukey", "musym"]].drop_duplicates()
+        .assign(mukey=lambda d: d["mukey"].astype(str))
         .set_index("mukey")["musym"].to_dict()
     )
 
-    if "df_texture" not in state:
+    df_texture = state.get("df_texture")
+    if df_texture is None:
         with st.spinner("📡 Fetching texture data (SDA)…"):
-            try:    state["df_texture"] = fetch_texture_data(mukeys_str)
-            except: state["df_texture"] = pd.DataFrame()
+            try:
+                df_texture = fetch_texture_data(mukeys_str)
+            except Exception:
+                df_texture = pd.DataFrame(columns=["mukey", "pct", "sand", "silt", "clay", "texture"])
+            state["df_texture"] = df_texture
 
-    if "df_horizons" not in state:
+    df_horizons = state.get("df_horizons")
+    if df_horizons is None:
         with st.spinner("📡 Fetching full horizon data (SDA)…"):
             try:
                 df_hz = fetch_horizon_data(mukeys_str)
-                df_hz["n_estimado_r"] = df_hz["om_r"] * N_FACTOR
-                state["df_horizons"]  = df_hz
-            except:
-                state["df_horizons"] = pd.DataFrame()
+                if not df_hz.empty and "om_r" in df_hz.columns:
+                    df_hz["n_estimado_r"] = df_hz["om_r"] * N_FACTOR
+                df_horizons = df_hz
+            except Exception:
+                df_horizons = pd.DataFrame()
+            state["df_horizons"] = df_horizons
 
-    if "df_wpavg" not in state and not state["df_horizons"].empty:
+    if (df_texture is None or df_texture.empty) and df_horizons is not None and not df_horizons.empty:
+        df_texture = _derive_texture_from_horizons(df_horizons)
+        state["df_texture"] = df_texture
+
+    df_wpavg = state.get("df_wpavg")
+    if df_wpavg is None and df_horizons is not None and not df_horizons.empty:
         with st.spinner("⚖️ Computing weighted averages…"):
-            state["df_wpavg"] = _calc_wpavg_all(state["df_horizons"])
+            df_wpavg = _calc_wpavg_all(df_horizons)
+            state["df_wpavg"] = df_wpavg
 
-    df_texture  = state["df_texture"]
-    df_horizons = state["df_horizons"]
-    df_wpavg    = state.get("df_wpavg")
+    if df_texture is None:
+        df_texture = pd.DataFrame(columns=["mukey", "pct", "sand", "silt", "clay", "texture"])
+    if df_horizons is None:
+        df_horizons = pd.DataFrame()
 
     gdf_wpavg = None
     if df_wpavg is not None and not df_wpavg.empty:
@@ -572,8 +632,9 @@ def render(state: dict):
             if layer_col == "__texture__":
                 st.markdown("**Texture palette**")
                 present = (
-                    df_texture.drop_duplicates("mukey")["texture"].unique().tolist()
-                    if not df_texture.empty else list(TEXTURE_PALETTE.keys())
+                    df_texture.drop_duplicates("mukey")["texture"].dropna().unique().tolist()
+                    if (df_texture is not None and not df_texture.empty and {"mukey", "texture"}.issubset(df_texture.columns))
+                    else list(TEXTURE_PALETTE.keys())
                 )
                 for tex in present:
                     c = TEXTURE_PALETTE.get(tex, "#aaa")

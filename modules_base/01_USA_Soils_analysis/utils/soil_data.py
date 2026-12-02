@@ -6,13 +6,23 @@ import warnings
 import requests
 import pandas as pd
 import geopandas as gpd
-from shapely.geometry import Polygon, mapping
-from shapely.ops import unary_union
+from shapely import wkt as sh_wkt
+from shapely.geometry import Polygon, box, mapping
+from shapely.ops import transform as sh_transform, unary_union
 
 warnings.filterwarnings("ignore", message="Unverified HTTPS request")
 
-WFS_URL = "https://sdmdataaccess.nrcs.usda.gov/Spatial/SDMNAD83Geographic.wfs"
-SDA_URL = "https://sdmdataaccess.nrcs.usda.gov/tabular/post.rest"
+WFS_URLS = [
+    ("https://sdmdataaccess.nrcs.usda.gov/Spatial/SDMNAD83Geographic.wfs", "MapunitPoly", "GML3"),
+    ("https://sdmdataaccess.sc.egov.usda.gov/Spatial/SDMWGS84Geographic.wfs", "mapunitpoly", "GML3"),
+    ("https://sdmdataaccess.sc.egov.usda.gov/Spatial/SDMWGS84Geographic.wfs", "mapunitpoly", None),
+]
+SDA_URLS = [
+    "https://sdmdataaccess.sc.egov.usda.gov/Tabular/post.rest",
+    "https://sdmdataaccess.nrcs.usda.gov/tabular/post.rest",
+]
+WFS_URL = WFS_URLS[0][0]
+SDA_URL = SDA_URLS[0]
 
 MAX_DEPTH_CM = 80
 N_FACTOR = 0.05
@@ -89,45 +99,133 @@ def get_texture_class(sand, silt, clay):
     return "Loam"
 
 
-def fetch_wfs_soils(field_geom_shp):
-    """Download soil polygons from USDA WFS for a given Shapely geometry."""
+def _post_sda(sql):
+    """Query USDA Soil Data Access Tabular service with automatic mirror fallback."""
+    ult_err = None
+    for url in SDA_URLS:
+        for use_json in (False, True):
+            try:
+                if use_json:
+                    r = requests.post(url, json={"query": sql, "format": "JSON"}, verify=False, timeout=60)
+                else:
+                    r = requests.post(url, data={"query": sql, "format": "JSON"}, verify=False, timeout=60)
+                if r.status_code == 200:
+                    return r.json()
+                ult_err = f"HTTP {r.status_code}"
+            except Exception as e:
+                ult_err = str(e)
+    raise ConnectionError(f"USDA SDA Tabular connection failed ({ult_err}).")
+
+
+def _fetch_soils_via_sda_sql(field_geom_shp):
+    """
+    Fallback when USDA WFS throws HTTP 500/502: fetch exact SSURGO mupolygon geometries,
+    mukey, and musym directly from USDA Soil Data Access SQL Tabular endpoint.
+    """
     minx, miny, maxx, maxy = field_geom_shp.bounds
-    bbox_str = f"{minx},{miny},{maxx},{maxy}"
-    params = {
-        "SERVICE": "WFS",
-        "VERSION": "1.0.0",
-        "REQUEST": "GetFeature",
-        "TYPENAME": "MapunitPoly",
-        "BBOX": bbox_str,
-        "SRSNAME": "EPSG:4326",
-        "OUTPUTFORMAT": "GML3",
-    }
-    response = requests.get(WFS_URL, params=params, verify=False, timeout=45)
-    if response.status_code != 200:
-        raise ConnectionError(f"USDA WFS Connection failed (HTTP {response.status_code}).")
-    gdf_soils = gpd.read_file(io.BytesIO(response.content))
+    for wkt_geom in (field_geom_shp.wkt, box(minx - 0.001, miny - 0.001, maxx + 0.001, maxy + 0.001).wkt):
+        sql = f"""
+        SELECT CAST(p.mukey AS VARCHAR(30)) AS mukey,
+               CAST(ISNULL(mu.musym, p.musym) AS VARCHAR(30)) AS musym,
+               p.mupolygongeo.STAsText() AS wkt
+        FROM mupolygon AS p
+        LEFT JOIN mapunit AS mu ON mu.mukey = p.mukey
+        WHERE p.mupolygonkey IN (
+            SELECT DISTINCT mupolygonkey
+            FROM SDA_Get_Mupolygonkey_from_intersection_with_WktWgs84('{wkt_geom}')
+        )"""
+        data = _post_sda(sql)
+        rows = data.get("Table", []) if isinstance(data, dict) else []
+        if rows:
+            records = []
+            geoms = []
+            for r in rows:
+                if len(r) >= 3 and r[2]:
+                    try:
+                        g = sh_wkt.loads(r[2])
+                        if not g.is_valid:
+                            g = g.buffer(0)
+                        records.append({"mukey": str(r[0]), "musym": str(r[1] or r[0])})
+                        geoms.append(g)
+                    except Exception:
+                        continue
+            if geoms:
+                return gpd.GeoDataFrame(records, geometry=geoms, crs="EPSG:4326")
+    raise ValueError("No soil polygons returned from USDA SDA SQL.")
+
+
+def fetch_wfs_soils(field_geom_shp):
+    """
+    Download soil polygons from USDA WFS for a given Shapely geometry,
+    with automatic fallback to USDA SDA SQL (mupolygon WKT) when WFS returns HTTP 500/502.
+    """
+    minx, miny, maxx, maxy = field_geom_shp.bounds
+    bbox_str = f"{minx:.6f},{miny:.6f},{maxx:.6f},{maxy:.6f}"
+    gdf_soils = None
+
+    for wfs_url, typename, out_fmt in WFS_URLS:
+        try:
+            params = {
+                "SERVICE": "WFS",
+                "VERSION": "1.0.0",
+                "REQUEST": "GetFeature",
+                "TYPENAME": typename,
+                "BBOX": bbox_str,
+                "SRSNAME": "EPSG:4326",
+            }
+            if out_fmt:
+                params["OUTPUTFORMAT"] = out_fmt
+            response = requests.get(wfs_url, params=params, verify=False, timeout=35)
+            if response.status_code != 200 or b"Exception" in response.content[:500]:
+                continue
+            gdf_tmp = gpd.read_file(io.BytesIO(response.content))
+            if not gdf_tmp.empty:
+                gdf_tmp.columns = [c.lower() for c in gdf_tmp.columns]
+                if gdf_tmp.crs is None:
+                    gdf_tmp = gdf_tmp.set_crs("EPSG:4326")
+                xmin, ymin, _, _ = gdf_tmp.total_bounds
+                if xmin > 0 and ymin < 0:
+                    gdf_tmp["geometry"] = gdf_tmp.geometry.apply(lambda g: sh_transform(lambda x, y, z=None: (y, x), g))
+                if "musym" not in gdf_tmp.columns:
+                    gdf_tmp["musym"] = gdf_tmp["mukey"].astype(str)
+                gdf_soils = gdf_tmp
+                break
+        except Exception:
+            continue
+
+    if gdf_soils is None or gdf_soils.empty:
+        gdf_soils = _fetch_soils_via_sda_sql(field_geom_shp)
+
     if gdf_soils.empty:
         raise ValueError("No soil data found in this area. USDA data is limited to US territory.")
     gdf_field = gpd.GeoDataFrame(index=[0], crs="epsg:4326", geometry=[field_geom_shp])
+    gdf_soils = gdf_soils.to_crs("EPSG:4326")
     gdf_clipped = gpd.overlay(gdf_soils, gdf_field, how="intersection")
     return gdf_clipped
 
 
 def fetch_texture_data(mukeys_str):
     """Query dominant texture for each map unit."""
+    if not mukeys_str or mukeys_str == "()":
+        return pd.DataFrame(columns=["mukey", "pct", "sand", "silt", "clay", "texture"])
     sql = f"""
 SELECT c.mukey, c.comppct_r, ch.sandtotal_r, ch.silttotal_r, ch.claytotal_r
 FROM component AS c
 LEFT JOIN chorizon AS ch ON c.cokey = ch.cokey
-WHERE c.mukey IN {mukeys_str} AND c.majcompflag = 'Yes'
+WHERE c.mukey IN {mukeys_str}
 AND ch.hzdept_r = (SELECT MIN(hzdept_r) FROM chorizon WHERE chorizon.cokey = c.cokey)
+ORDER BY c.mukey, c.comppct_r DESC
 """
-    df = pd.DataFrame()
-    res = requests.post(SDA_URL, data={"query": sql, "format": "JSON"}, verify=False, timeout=60)
-    if res.status_code == 200 and "Table" in res.json():
+    df = pd.DataFrame(columns=["mukey", "pct", "sand", "silt", "clay", "texture"])
+    data = _post_sda(sql)
+    if isinstance(data, dict) and data.get("Table"):
         df = pd.DataFrame(
-            res.json()["Table"], columns=["mukey", "pct", "sand", "silt", "clay"]
+            data["Table"], columns=["mukey", "pct", "sand", "silt", "clay"]
         )
+        df["mukey"] = df["mukey"].astype(str)
+        for col in ("pct", "sand", "silt", "clay"):
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+        df["pct"] = df["pct"].fillna(0.0)
         df["texture"] = df.apply(
             lambda row: get_texture_class(row["sand"], row["silt"], row["clay"]), axis=1
         )
@@ -156,9 +254,9 @@ def fetch_horizon_data(mukeys_str):
         "ORDER BY c.mukey, c.comppct_r DESC, ch.hzdept_r ASC"
     )
     df = pd.DataFrame()
-    r = requests.post(SDA_URL, data={"query": sql, "format": "JSON"}, verify=False, timeout=60)
-    if r.status_code == 200 and "Table" in r.json():
-        df = pd.DataFrame(r.json()["Table"], columns=HORIZON_COLS)
+    data = _post_sda(sql)
+    if "Table" in data:
+        df = pd.DataFrame(data["Table"], columns=HORIZON_COLS)
         for col in NUMERIC_COLS:
             df[col] = pd.to_numeric(df[col], errors="coerce")
         df["n_estimado_r"] = df["om_r"] * N_FACTOR
@@ -167,7 +265,10 @@ def fetch_horizon_data(mukeys_str):
 
 
 def build_mukeys_str(mukeys_series):
-    mukeys = tuple(int(k) for k in mukeys_series.unique())
+    vals = [int(k) for k in pd.Series(mukeys_series).dropna().unique() if str(k).strip()]
+    if not vals:
+        return "()"
+    mukeys = tuple(vals)
     return f"({mukeys[0]})" if len(mukeys) == 1 else str(mukeys).replace(",)", ")")
 
 
