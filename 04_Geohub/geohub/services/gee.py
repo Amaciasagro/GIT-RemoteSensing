@@ -540,3 +540,263 @@ def exportar_vector_indice(geom_json, fecha_obj_str, f_ini, f_fin, max_nubes, ca
                 zf.write(os.path.join(tmpdir, fn), arcname=fn)
 
     return geojson_bytes, buf_zip.getvalue(), f_esc, len(gdf)
+
+
+# ── Thematic & Event Climate Maps (matching 02_Climate_Analyzer) ─────────────
+CHIRPS_BASELINE_YEARS = 20
+
+PALETA_ANOMALIA = [
+    "#67001f", "#b2182b", "#d6604d", "#f4a582",
+    "#fddbc7", "#f7f7f7",
+    "#d1e5f0", "#92c5de", "#4393c3", "#2166ac", "#053061",
+]
+PALETA_BALANCE = [
+    "#8B0000", "#D2691E", "#DAA520", "#FFFACD",
+    "#90EE90", "#32CD32", "#006400",
+]
+PALETA_PRECIPITACION = [
+    "#f7fbff", "#deebf7", "#c6dbef",
+    "#9ecae1", "#6baed6", "#4292c6",
+    "#2171b5", "#08519c", "#08306b",
+]
+PALETA_TEMPERATURA = [
+    "#313695", "#4575b4", "#74add1", "#abd9e9",
+    "#e0f3f8", "#ffffbf",
+    "#fee090", "#fdae61", "#f46d43", "#d73027", "#a50026",
+]
+PALETA_HELADAS = ["#ffffff", "#b3cde3", "#6baed6", "#2171b5", "#084594"]
+PALETA_CALOR = ["#ffffb2", "#fecc5c", "#fd8d3c", "#f03b20", "#bd0026"]
+
+
+def _get_tile_url(image, vis_params: dict) -> str:
+    return image.getMapId(vis_params)["tile_fetcher"].url_format
+
+
+def _sum_segura(col, nombre_banda: str):
+    """Safely sums a 1-band GEE ImageCollection, returning a 0-constant image if the collection is empty."""
+    return ee.Image(
+        ee.Algorithms.If(
+            col.size().gt(0),
+            col.sum().rename(nombre_banda),
+            ee.Image.constant(0).toFloat().rename(nombre_banda),
+        )
+    )
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def mapa_anomalia_chirps(aoi_json: str, fecha_inicio: str, fecha_fin: str, anios_baseline: int = CHIRPS_BASELINE_YEARS) -> dict:
+    """
+    Computes CHIRPS precipitation anomaly (mm and %) against the `anios_baseline`-year historical average
+    for the equivalent day-of-year window (capped at 365 days), identical to `02_Climate_Analyzer`.
+    """
+    geom = ee.Geometry(json.loads(aoi_json))
+    fin_dt = pd.to_datetime(fecha_fin).normalize()
+    inicio_dt = pd.to_datetime(fecha_inicio).normalize()
+
+    delta_dias = max(int((fin_dt - inicio_dt).days), 1)
+    if delta_dias > 365:
+        inicio_dt = fin_dt - pd.Timedelta(days=365)
+        delta_dias = 365
+
+    f_actual_ini = inicio_dt.strftime("%Y-%m-%d")
+    f_actual_fin_excl = (fin_dt + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+
+    col_act = (
+        ee.ImageCollection("UCSB-CHG/CHIRPS/DAILY")
+        .filterBounds(geom)
+        .filterDate(f_actual_ini, f_actual_fin_excl)
+        .select("precipitation")
+    )
+    precip_actual = _sum_segura(col_act, "precipitation")
+
+    anio_ref = inicio_dt.year - 1
+
+    def suma_anio_equivalente(offset: int):
+        anio = anio_ref - offset
+        mes_i, dia_i = inicio_dt.month, min(inicio_dt.day, 28 if inicio_dt.month == 2 else 30)
+        f_i = f"{anio}-{mes_i:02d}-{dia_i:02d}"
+        f_f = (pd.Timestamp(f_i) + pd.Timedelta(days=delta_dias + 1)).strftime("%Y-%m-%d")
+        c_h = (
+            ee.ImageCollection("UCSB-CHG/CHIRPS/DAILY")
+            .filterBounds(geom)
+            .filterDate(f_i, f_f)
+            .select("precipitation")
+        )
+        return _sum_segura(c_h, "precipitation").set("anio", anio)
+
+    col_hist = ee.ImageCollection([suma_anio_equivalente(i) for i in range(int(anios_baseline))])
+    promedio_hist = col_hist.mean().rename("precip_hist")
+
+    anomalia = precip_actual.subtract(promedio_hist).rename("anomalia")
+    anomalia_pct = anomalia.divide(promedio_hist.add(1e-6)).multiply(100.0).rename("anomalia_pct")
+
+    escala_mm = max(50, min(200, int(round(max(delta_dias / 365.0, 0.25) * 200.0))))
+    vis = {"min": -escala_mm, "max": escala_mm, "palette": PALETA_ANOMALIA}
+    vis_pct = {"min": -100, "max": 100, "palette": PALETA_ANOMALIA}
+
+    img_stats = ee.Image.cat([anomalia, anomalia_pct, precip_actual, promedio_hist])
+    stats = img_stats.reduceRegion(
+        reducer=ee.Reducer.mean()
+        .combine(ee.Reducer.min(), sharedInputs=True)
+        .combine(ee.Reducer.max(), sharedInputs=True),
+        geometry=geom,
+        scale=5566,
+        maxPixels=1e9,
+        bestEffort=True,
+    ).getInfo() or {}
+
+    return {
+        "tile_url": _get_tile_url(anomalia, vis),
+        "tile_url_pct": _get_tile_url(anomalia_pct, vis_pct),
+        "anomalia_mm": float(stats.get("anomalia_mean") or 0.0),
+        "anomalia_min": float(stats.get("anomalia_min") or 0.0),
+        "anomalia_max": float(stats.get("anomalia_max") or 0.0),
+        "anomalia_pct": float(stats.get("anomalia_pct_mean") or 0.0),
+        "precip_actual_mm": float(stats.get("precipitation_mean") or 0.0),
+        "precip_hist_mm": float(stats.get("precip_hist_mean") or 0.0),
+        "vis_min": -escala_mm,
+        "vis_max": escala_mm,
+        "palette": PALETA_ANOMALIA,
+        "periodo_ini": inicio_dt.strftime("%Y-%m-%d"),
+        "periodo_fin": fin_dt.strftime("%Y-%m-%d"),
+    }
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def mapa_balance_hidrico(aoi_json: str, fecha_inicio: str, fecha_fin: str) -> dict:
+    """
+    Spatial water balance: CHIRPS cumulative precipitation minus ERA5-Land Hargreaves-Samani ETo,
+    identical to `02_Climate_Analyzer`.
+    """
+    geom = ee.Geometry(json.loads(aoi_json))
+    fin_dt = pd.to_datetime(fecha_fin).normalize()
+    ini_dt = pd.to_datetime(fecha_inicio).normalize()
+    f_ini = ini_dt.strftime("%Y-%m-%d")
+    f_fin_excl = (fin_dt + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    delta_d = max(int((fin_dt - ini_dt).days) + 1, 1)
+
+    col_chirps = (
+        ee.ImageCollection("UCSB-CHG/CHIRPS/DAILY")
+        .filterBounds(geom)
+        .filterDate(f_ini, f_fin_excl)
+        .select("precipitation")
+    )
+    chirps = _sum_segura(col_chirps, "precipitation")
+
+    era5 = (
+        ee.ImageCollection("ECMWF/ERA5_LAND/DAILY_AGGR")
+        .filterBounds(geom)
+        .filterDate(f_ini, f_fin_excl)
+        .select(["temperature_2m_max", "temperature_2m_min", "surface_solar_radiation_downwards_sum"])
+    )
+
+    def eto_hargreaves(img):
+        tmax = img.select("temperature_2m_max").subtract(273.15)
+        tmin = img.select("temperature_2m_min").subtract(273.15)
+        tmed = tmax.add(tmin).divide(2.0)
+        ra = img.select("surface_solar_radiation_downwards_sum").divide(1e6)
+        td = tmax.subtract(tmin).max(ee.Image(0.0))
+        return (
+            tmed.add(17.8)
+            .multiply(td.sqrt())
+            .multiply(ra)
+            .multiply(0.0023 * 0.408)
+            .max(ee.Image(0.0))
+            .rename("eto")
+        )
+
+    eto_sum = _sum_segura(era5.map(eto_hargreaves), "eto")
+    eto_reproj = eto_sum.reproject(crs="EPSG:4326", scale=5566)
+    balance = chirps.subtract(eto_reproj).rename("balance")
+
+    esc_bal = max(80, min(400, int(round(max(delta_d / 365.0, 0.2) * 400.0))))
+    esc_acum = max(120, min(800, int(round(max(delta_d / 365.0, 0.2) * 800.0))))
+
+    vis_balance = {"min": -esc_bal, "max": esc_bal, "palette": PALETA_BALANCE}
+    vis_chirps = {"min": 0, "max": esc_acum, "palette": PALETA_PRECIPITACION}
+    vis_eto = {"min": 0, "max": esc_acum, "palette": PALETA_TEMPERATURA[::-1]}
+
+    stats = ee.Image.cat([balance, chirps, eto_reproj]).reduceRegion(
+        reducer=ee.Reducer.mean()
+        .combine(ee.Reducer.min(), sharedInputs=True)
+        .combine(ee.Reducer.max(), sharedInputs=True),
+        geometry=geom,
+        scale=5566,
+        maxPixels=1e9,
+        bestEffort=True,
+    ).getInfo() or {}
+
+    return {
+        "tile_url_balance": _get_tile_url(balance, vis_balance),
+        "tile_url_chirps": _get_tile_url(chirps, vis_chirps),
+        "tile_url_eto": _get_tile_url(eto_sum, vis_eto),
+        "balance_mean": float(stats.get("balance_mean") or 0.0),
+        "balance_min": float(stats.get("balance_min") or 0.0),
+        "balance_max": float(stats.get("balance_max") or 0.0),
+        "precip_mean": float(stats.get("precipitation_mean") or 0.0),
+        "eto_mean": float(stats.get("eto_mean") or 0.0),
+        "vis_min": -esc_bal,
+        "vis_max": esc_bal,
+        "vis_acum_max": esc_acum,
+        "palette": PALETA_BALANCE,
+    }
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
+def mapa_riesgo_termico(aoi_json: str, fecha_inicio: str, fecha_fin: str, t_helada: float = 3.0, t_calor: float = 35.0) -> dict:
+    """
+    Counts frost-risk days (`Tmin < t_helada`) and extreme heat-stress days (`Tmax > t_calor`)
+    per ERA5-Land pixel, identical to `02_Climate_Analyzer`.
+    """
+    geom = ee.Geometry(json.loads(aoi_json))
+    fin_dt = pd.to_datetime(fecha_fin).normalize()
+    ini_dt = pd.to_datetime(fecha_inicio).normalize()
+    f_ini = ini_dt.strftime("%Y-%m-%d")
+    f_fin_excl = (fin_dt + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+
+    era5 = (
+        ee.ImageCollection("ECMWF/ERA5_LAND/DAILY_AGGR")
+        .filterBounds(geom)
+        .filterDate(f_ini, f_fin_excl)
+        .select(["temperature_2m_max", "temperature_2m_min"])
+    )
+
+    n_dias = int(era5.size().getInfo() or 0)
+    n_dias_uso = max(n_dias, 1)
+
+    dias_helada = _sum_segura(
+        era5.map(lambda im: im.select("temperature_2m_min").subtract(273.15).lt(float(t_helada)).rename("dias_helada")),
+        "dias_helada",
+    )
+    dias_calor = _sum_segura(
+        era5.map(lambda im: im.select("temperature_2m_max").subtract(273.15).gt(float(t_calor)).rename("dias_calor")),
+        "dias_calor",
+    )
+
+    vmax_dias = max(round(n_dias_uso * 0.3), 10) if n_dias_uso > 15 else max(n_dias_uso, 3)
+    vis_helada = {"min": 0, "max": vmax_dias, "palette": PALETA_HELADAS}
+    vis_calor = {"min": 0, "max": vmax_dias, "palette": PALETA_CALOR}
+
+    stats = ee.Image.cat([dias_helada, dias_calor]).reduceRegion(
+        reducer=ee.Reducer.mean().combine(ee.Reducer.max(), sharedInputs=True),
+        geometry=geom,
+        scale=11132,
+        maxPixels=1e9,
+        bestEffort=True,
+    ).getInfo() or {}
+
+    return {
+        "tile_url_helada": _get_tile_url(dias_helada, vis_helada),
+        "tile_url_calor": _get_tile_url(dias_calor, vis_calor),
+        "helada_dias_mean": float(stats.get("dias_helada_mean") or 0.0),
+        "helada_dias_max": float(stats.get("dias_helada_max") or 0.0),
+        "calor_dias_mean": float(stats.get("dias_calor_mean") or 0.0),
+        "calor_dias_max": float(stats.get("dias_calor_max") or 0.0),
+        "n_dias_total": n_dias_uso,
+        "t_helada": float(t_helada),
+        "t_calor": float(t_calor),
+        "vis_helada": vis_helada,
+        "vis_calor": vis_calor,
+        "palette_helada": PALETA_HELADAS,
+        "palette_calor": PALETA_CALOR,
+    }

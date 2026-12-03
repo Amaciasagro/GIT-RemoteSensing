@@ -31,7 +31,7 @@ def _elev_to_hex(val, elev_min, elev_max, cmap):
     return "#{:02x}{:02x}{:02x}".format(int(r * 255), int(g * 255), int(b * 255))
 
 
-def _build_contour_html(contour_features, field_geojson_str, centroid_lat, centroid_lon,
+def _build_contour_html(contour_features, field_geojson_str, bounds_sw_ne,
                         elev_min, elev_max):
     """
     Standalone Leaflet HTML map with:
@@ -41,7 +41,7 @@ def _build_contour_html(contour_features, field_geojson_str, centroid_lat, centr
       - Live elevation readout (top bar updates on hover)
       - Gradient colour legend
     """
-    cmap   = plt.cm.get_cmap("terrain")
+    cmap   = plt.colormaps["terrain"] if hasattr(plt, "colormaps") else plt.cm.get_cmap("terrain")
     n_stop = 8
     stops, tick_html = [], ""
     for i in range(n_stop + 1):
@@ -108,8 +108,9 @@ def _build_contour_html(contour_features, field_geojson_str, centroid_lat, centr
 (function() {{
   var CONTOURS = {contour_json};
   var FIELD    = {field_geojson_str};
+  var BOUNDS   = {json.dumps(bounds_sw_ne)};
 
-  var map = L.map("leafmap").setView([{centroid_lat}, {centroid_lon}], 15);
+  var map = L.map("leafmap");
   L.tileLayer(
     "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}",
     {{attribution:"Esri", maxZoom:19}}
@@ -118,9 +119,17 @@ def _build_contour_html(contour_features, field_geojson_str, centroid_lat, centr
   var badge = document.getElementById("elev-badge");
 
   // Field boundary
-  L.geoJSON(FIELD, {{
+  var fieldLayer = L.geoJSON(FIELD, {{
     style: {{color:"#00ff88", weight:2.8, fillOpacity:0.08, fillColor:"#00ff88"}}
   }}).addTo(map);
+
+  if (BOUNDS && BOUNDS.length === 2) {{
+    map.fitBounds(BOUNDS, {{padding: [28, 28], maxZoom: 18}});
+  }} else if (fieldLayer.getBounds && fieldLayer.getBounds().isValid()) {{
+    map.fitBounds(fieldLayer.getBounds(), {{padding: [28, 28], maxZoom: 18}});
+  }} else {{
+    map.setView([39.50, -98.35], 5);
+  }}
 
   // Contour lines
   L.geoJSON(CONTOURS, {{
@@ -178,7 +187,14 @@ def render(state: dict):
         return
 
     field_geojson_str = json.dumps(gdf_field.__geo_interface__)
-    centroid = gdf_field.geometry.centroid.iloc[0]
+    tb_f = gdf_field.total_bounds
+    if np.all(np.isfinite(tb_f)):
+        pad_lat = max((float(tb_f[3] - tb_f[1])) * 0.06, 0.0004)
+        pad_lon = max((float(tb_f[2] - tb_f[0])) * 0.06, 0.0004)
+        bounds_sw_ne = [[float(tb_f[1]) - pad_lat, float(tb_f[0]) - pad_lon],
+                        [float(tb_f[3]) + pad_lat, float(tb_f[2]) + pad_lon]]
+    else:
+        bounds_sw_ne = None
 
     # ── Controls ───────────────────────────────────────────────────────────
     col_ctrl, col_map = st.columns([1, 3])
@@ -265,7 +281,7 @@ def render(state: dict):
         st.subheader("Interactive Contour Map")
         html_map = _build_contour_html(
             contour_features, field_geojson_str,
-            centroid.y, centroid.x,
+            bounds_sw_ne,
             elev_min, elev_max,
         )
         st.components.v1.html(html_map, height=640, scrolling=False)

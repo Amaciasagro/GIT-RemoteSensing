@@ -22,7 +22,7 @@ def render(ctx):
                           "days", f"{rango[0]} → {rango[1]}" if rango else "invalid range", "agua"), unsafe_allow_html=True)
     c[3].markdown(tarjeta("USDA coverage", "Yes" if aoi["en_eeuu"] else "No", "", "SSURGO only in the U.S.", "suelo" if aoi["en_eeuu"] else "alerta"),
                   unsafe_allow_html=True)
-    m = mapa_base([aoi["lat"], aoi["lon"]], 14)
+    m = mapa_base(aoi=aoi)
     agregar_aoi(m, aoi["geom"])
     st_folium(m, height=380, use_container_width=True, returned_objects=[], key="mapa_resumen")
 

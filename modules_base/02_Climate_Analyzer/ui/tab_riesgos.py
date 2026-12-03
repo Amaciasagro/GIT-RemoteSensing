@@ -124,10 +124,7 @@ def render_tab_riesgos(
         capa_extra  = [{"tile_url": resultado["tile_url_helada"],
                         "nombre": "Días de helada"}]
 
-    center = bbox_lotes(lotes)
     mapa = build_mapa_tematico(
-        center=center,
-        zoom=10,
         tile_url=tile_url,
         nombre_capa=nombre_capa,
         lotes=lotes,

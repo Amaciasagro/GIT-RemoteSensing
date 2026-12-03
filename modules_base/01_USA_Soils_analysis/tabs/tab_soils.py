@@ -295,12 +295,40 @@ def _calc_wpavg_all(df_horizons):
 
 # ── Unified choropleth ─────────────────────────────────────────────────────
 
+def _bounds_from_gdfs(*gdfs, pad_frac: float = 0.06):
+    """Compute total bounding box, dynamic center/zoom, and padded Leaflet bounds from GeoDataFrames."""
+    bounds_list = []
+    for gdf in gdfs:
+        if gdf is not None and not gdf.empty:
+            tb = gdf.total_bounds
+            if np.all(np.isfinite(tb)):
+                bounds_list.append(tb)
+    if not bounds_list:
+        return [39.50, -98.35], 5, None
+    min_lon = float(min(b[0] for b in bounds_list))
+    min_lat = float(min(b[1] for b in bounds_list))
+    max_lon = float(max(b[2] for b in bounds_list))
+    max_lat = float(max(b[3] for b in bounds_list))
+    c_lat = 0.5 * (min_lat + max_lat)
+    c_lon = 0.5 * (min_lon + max_lon)
+    span_lat = max(max_lat - min_lat, 1e-4)
+    span_lon = max(max_lon - min_lon, 1e-4)
+    pad_lat = max(span_lat * pad_frac, 0.0004)
+    pad_lon = max(span_lon * pad_frac, 0.0004)
+    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
+    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
+    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
+
+
 def _build_unified_map(layer_key, gdf_clipped, gdf_field, df_texture, gdf_wpavg):
-    centroid = gdf_field.geometry.centroid.iloc[0]
+    map_center, map_zoom, map_bounds = _bounds_from_gdfs(gdf_field, gdf_clipped)
     m = folium.Map(
-        location=[centroid.y, centroid.x],
-        zoom_start=13, tiles="Esri.WorldImagery", attr="Esri",
+        location=map_center,
+        zoom_start=map_zoom, tiles="Esri.WorldImagery", attr="Esri",
     )
+    if map_bounds is not None:
+        m.fit_bounds(map_bounds, padding=(28, 28), max_zoom=18)
     folium.GeoJson(
         gdf_field.__geo_interface__,
         style_function=lambda _: {"color": "white", "weight": 2.5, "fillOpacity": 0},

@@ -1,4 +1,5 @@
 """Shared Folium maps (with support for Google Satellite, Google Hybrid, Esri World Imagery and DualMap)."""
+import math
 import folium
 from folium import plugins
 
@@ -7,13 +8,83 @@ OSCURO = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark
 GOOGLE_SAT = "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}"
 GOOGLE_HYB = "https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}"
 
+FALLBACK_CENTRO = [39.50, -98.35]
+FALLBACK_ZOOM = 4
 
-def mapa_base(centro, zoom=14, dibujo=False, base_preferida="Esri World Imagery"):
+
+def _extraer_bbox_item(item):
+    """Extract `(min_lon, min_lat, max_lon, max_lat)` from an AOI dict, GeoJSON, Shapely geom, or GeoDataFrame."""
+    from shapely.geometry import shape
+
+    if item is None:
+        return None
+    if hasattr(item, "total_bounds"):
+        tb = item.total_bounds
+        if len(tb) == 4 and all(math.isfinite(float(v)) for v in tb):
+            return float(tb[0]), float(tb[1]), float(tb[2]), float(tb[3])
+        return None
+    if hasattr(item, "bounds") and not isinstance(item, dict):
+        b = item.bounds
+        if len(b) == 4 and all(math.isfinite(float(v)) for v in b):
+            return float(b[0]), float(b[1]), float(b[2]), float(b[3])
+        return None
+    if isinstance(item, dict):
+        if "bounds" in item and isinstance(item["bounds"], (list, tuple)) and len(item["bounds"]) == 4:
+            b = item["bounds"]
+            return float(b[0]), float(b[1]), float(b[2]), float(b[3])
+        if "geom" in item and item["geom"]:
+            return _extraer_bbox_item(item["geom"])
+        if item.get("type") == "FeatureCollection":
+            cajas = [_extraer_bbox_item(f) for f in item.get("features", [])]
+            cajas = [c for c in cajas if c is not None]
+            if not cajas:
+                return None
+            return min(c[0] for c in cajas), min(c[1] for c in cajas), max(c[2] for c in cajas), max(c[3] for c in cajas)
+        if item.get("type") == "Feature" and item.get("geometry"):
+            return _extraer_bbox_item(item["geometry"])
+        if "type" in item and "coordinates" in item:
+            shp = shape(item)
+            return shp.bounds if not shp.is_empty else None
+    if isinstance(item, (list, tuple)):
+        cajas = [_extraer_bbox_item(x) for x in item]
+        cajas = [c for c in cajas if c is not None]
+        if cajas:
+            return min(c[0] for c in cajas), min(c[1] for c in cajas), max(c[2] for c in cajas), max(c[3] for c in cajas)
+    return None
+
+
+def encuadre_geometria(aoi_o_geom=None, pad_frac=0.06, fallback_centro=None, fallback_zoom=FALLBACK_ZOOM):
+    """
+    Dynamically compute the total bounding box, center, initial zoom,
+    and padded `[[min_lat, min_lon], [max_lat, max_lon]]` bounds for Folium.
+    """
+    bbox = _extraer_bbox_item(aoi_o_geom)
+    if bbox is None:
+        return list(fallback_centro or FALLBACK_CENTRO), int(fallback_zoom), None
+    min_lon, min_lat, max_lon, max_lat = bbox
+    c_lat = 0.5 * (min_lat + max_lat)
+    c_lon = 0.5 * (min_lon + max_lon)
+    span_lat = max(max_lat - min_lat, 1e-4)
+    span_lon = max(max_lon - min_lon, 1e-4)
+    pad_lat = max(span_lat * pad_frac, 0.0004)
+    pad_lon = max(span_lon * pad_frac, 0.0004)
+    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
+    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
+    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
+
+
+def mapa_base(centro=None, zoom=None, dibujo=False, base_preferida="Esri World Imagery", aoi=None):
     """
     Satellite base (Google Satellite, Google Hybrid, Esri World Imagery) + dark;
-    with optional drawing tools.
+    dynamically fits map bounds and zoom to the total bounding box of `aoi` when present.
     """
-    m = folium.Map(location=centro, zoom_start=zoom, tiles=None, control_scale=True)
+    dyn_c, dyn_z, bounds_sw_ne = encuadre_geometria(
+        aoi, fallback_centro=centro or FALLBACK_CENTRO, fallback_zoom=zoom or FALLBACK_ZOOM
+    )
+    m = folium.Map(location=dyn_c, zoom_start=dyn_z, tiles=None, control_scale=True)
+    if bounds_sw_ne is not None:
+        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
     pref = str(base_preferida).lower()
     show_google = "google" in pref and "hyb" not in pref and "híb" not in pref
     show_hyb = "hyb" in pref or "híb" in pref
@@ -30,13 +101,17 @@ def mapa_base(centro, zoom=14, dibujo=False, base_preferida="Esri World Imagery"
     return m
 
 
-def agregar_aoi(m, geom, nombre="AOI boundary"):
+def agregar_aoi(m, geom, nombre="AOI boundary", ajustar_vista=True):
     """
     Draws the AOI outline only as a perimeter line (LineString/MultiLineString) with a double high-contrast
-    stroke and `interactive=False`, so it is clearly visible above the soil polygons
-    without ever intercepting mouse hover or click events inside the field.
+    stroke and `interactive=False`, and automatically fits map bounds to its envelope.
     """
     from shapely.geometry import mapping, shape
+
+    if ajustar_vista and hasattr(m, "fit_bounds"):
+        _, _, bounds_sw_ne = encuadre_geometria(geom)
+        if bounds_sw_ne is not None:
+            m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
 
     try:
         borde_geom = mapping(shape(geom).boundary)
@@ -75,17 +150,20 @@ def agregar_aoi(m, geom, nombre="AOI boundary"):
     ).add_to(m)
 
 
-def mapa_dual_comparativo(centro, zoom, aoi_geom, cfg_izq, cfg_der, base_preferida="Google Satellite"):
+def mapa_dual_comparativo(centro=None, zoom=None, aoi_geom=None, cfg_izq=None, cfg_der=None, base_preferida="Google Satellite"):
     """
-    Builds a synchronized side-by-side DualMap viewer to compare two dates and/or two satellite layers.
-    Each cfg_* is a dict with:
-      - 'url_capa': str | None (tile URL of the index or RGB)
-      - 'nombre_capa': str
-      - 'url_rgb': str | None (Sentinel-2/Landsat RGB tile URL for the date)
-      - 'nombre_rgb': str
-      - 'opacidad': float
+    Builds a synchronized side-by-side DualMap viewer to compare two dates and/or two satellite layers,
+    dynamically fitting bounds and zoom to `aoi_geom`.
     """
-    m = plugins.DualMap(location=centro, zoom_start=zoom, tiles=None)
+    cfg_izq = cfg_izq or {}
+    cfg_der = cfg_der or {}
+    dyn_c, dyn_z, bounds_sw_ne = encuadre_geometria(
+        aoi_geom, fallback_centro=centro or FALLBACK_CENTRO, fallback_zoom=zoom or FALLBACK_ZOOM
+    )
+    m = plugins.DualMap(location=dyn_c, zoom_start=dyn_z, tiles=None)
+    if bounds_sw_ne is not None:
+        m.m1.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        m.m2.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
     pref = str(base_preferida).lower()
     usar_google = "google" in pref
 
@@ -122,3 +200,97 @@ def mapa_dual_comparativo(centro, zoom, aoi_geom, cfg_izq, cfg_der, base_preferi
 
     folium.LayerControl(collapsed=True).add_to(m)
     return m
+
+
+def leyenda_gradiente_html(titulo, palette, val_min, val_max, unidad=""):
+    """Generates floating gradient color legend HTML matching `02_Climate_Analyzer`."""
+    gradient = ", ".join(palette)
+    mid = (float(val_min) + float(val_max)) / 2.0
+    fmt = "+.0f" if float(val_min) < 0 else ".0f"
+    suf = f" {unidad}" if unidad else ""
+    return f"""
+    <div style="
+        position: fixed; bottom: 40px; left: 40px; z-index: 9999;
+        background: rgba(13,21,32,0.88); border-radius: 8px;
+        padding: 10px 16px; font-family: sans-serif; min-width: 195px;
+        border: 1px solid #1a2d42;
+    ">
+      <div style="color:#d4e2f0; font-size:12px; font-weight:600; margin-bottom:6px;">
+        {titulo}
+      </div>
+      <div style="
+        height: 14px; border-radius: 4px; width: 100%;
+        background: linear-gradient(to right, {gradient});
+        margin-bottom: 4px;
+      "></div>
+      <div style="display:flex; justify-content:space-between;
+                  color:#7a99b8; font-size:10px; gap:8px;">
+        <span>{val_min:{fmt}}{suf}</span>
+        <span>{mid:{fmt}}{suf}</span>
+        <span>{val_max:{fmt}}{suf}</span>
+      </div>
+    </div>
+    """
+
+
+def mapa_tematico_clima(
+    aoi,
+    tile_url,
+    nombre_capa,
+    palette,
+    val_min,
+    val_max,
+    titulo_leyenda,
+    unidad="",
+    capas_extra=None,
+    opacidad=0.85,
+):
+    """
+    Builds a Folium climate/event thematic map identical in style to `02_Climate_Analyzer`
+    (Esri World Imagery basemap + GEE raster tile layer + optional extra layers + AOI boundary + gradient legend),
+    dynamically framed to the AOI's bounding box.
+    """
+    m = mapa_base(base_preferida="Esri World Imagery", aoi=aoi)
+
+    if tile_url:
+        folium.TileLayer(
+            tiles=tile_url,
+            attr="Google Earth Engine",
+            name=nombre_capa,
+            overlay=True,
+            show=True,
+            opacity=float(opacidad),
+        ).add_to(m)
+
+    if capas_extra:
+        for capa in capas_extra:
+            if capa.get("tile_url"):
+                folium.TileLayer(
+                    tiles=capa["tile_url"],
+                    attr="Google Earth Engine",
+                    name=capa.get("nombre", "Extra layer"),
+                    overlay=True,
+                    show=False,
+                    opacity=float(opacidad),
+                ).add_to(m)
+
+    geom = aoi.get("geom") if isinstance(aoi, dict) else aoi
+    if geom:
+        agregar_aoi(m, geom, nombre="AOI boundary", ajustar_vista=True)
+
+    if palette:
+        m.get_root().html.add_child(
+            folium.Element(leyenda_gradiente_html(titulo_leyenda, palette, val_min, val_max, unidad))
+        )
+
+    folium.LayerControl(collapsed=False).add_to(m)
+    return m
+
+
+def exportar_mapa_html(mapa) -> bytes:
+    """Exports a Folium map as HTML bytes for `st.download_button`."""
+    from io import BytesIO
+
+    buf = BytesIO()
+    mapa.save(buf, close_file=False)
+    return buf.getvalue()

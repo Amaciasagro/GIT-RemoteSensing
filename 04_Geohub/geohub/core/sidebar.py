@@ -25,7 +25,7 @@ def _fijar(fn):
 @_dialog("✏️ Draw AOI", width="large")
 def _dialogo_dibujo():
     aoi = st.session_state.get("aoi")
-    m = mapa_base([aoi["lat"], aoi["lon"]] if aoi else [39.5, -98.35], 14 if aoi else 4, dibujo=True)
+    m = mapa_base(dibujo=True, aoi=aoi)
     if aoi:
         agregar_aoi(m, aoi["geom"])
     sal = st_folium(m, height=450, use_container_width=True, returned_objects=["last_active_drawing"], key="dlg_mapa")

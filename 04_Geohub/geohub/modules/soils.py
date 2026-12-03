@@ -891,7 +891,7 @@ def render(ctx):
                     f"<span style='color:#8da6c2'>(Media: {vmed_t:.{decs_v}f}{suf_u} · 0–{prof} cm)</span></div>"
                 )
 
-            m = mapa_base([aoi["lat"], aoi["lon"]], 15, base_preferida=base_mapa_suelo)
+            m = mapa_base(base_preferida=base_mapa_suelo, aoi=[aoi, g])
             cols_gj = [c for c in ("mukey", "musym", "muname", "compname", "textura_es", "_val_tematico", "_fill_col", "pct_aoi", "awc_mm", "ksat_mmh", "geometry") if c in g.columns]
             # IMPORTANT: style_function uses precomputed `_fill_col` according to the thematic variable and does NOT depend on `suelo_uc_activa`
             # so that the first click on any map unit updates the report below without reloading the map.

@@ -239,7 +239,7 @@ def render(ctx):
             base_pref = "Google Satellite" if "Google Satellite" in fuente_base_visor else (
                 "Google Hybrid" if "Hybrid" in fuente_base_visor else "Esri World Imagery"
             )
-            m_vis = mapa_base([aoi["lat"], aoi["lon"]], 14, base_preferida=base_pref)
+            m_vis = mapa_base(base_preferida=base_pref, aoi=aoi)
 
             mostrar_rgb_s2 = fuente_base_visor.startswith("🛰️")
             folium.TileLayer(
@@ -462,9 +462,7 @@ def render(ctx):
                 t_der = gee.url_mapa_fecha_cercana(gj, f_der, f_ini, f_fin, sensor, nubes, capa=capa_der, recortar_aoi=True)
 
             m_dual = mapa_dual_comparativo(
-                [aoi["lat"], aoi["lon"]],
-                14,
-                aoi["geom"],
+                aoi_geom=aoi["geom"],
                 cfg_izq=dict(
                     url_capa=t_izq["url_capa"],
                     nombre_capa=f"{capa_izq} ({t_izq['fecha_escena']})",

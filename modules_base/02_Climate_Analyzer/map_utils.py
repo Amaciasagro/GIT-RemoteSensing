@@ -2,6 +2,7 @@
 # map_utils.py — Mapas Folium + utilidades espaciales
 # ============================================================
 
+import math
 import folium
 from folium.plugins import Draw
 import json, io, zipfile, tempfile, os
@@ -10,21 +11,56 @@ from shapely.geometry import shape, mapping
 from shapely.ops import unary_union
 from config import COLORES_LOTES, DARK_BG
 
+FALLBACK_CENTER = [-32.0, -63.0]
+FALLBACK_ZOOM = 5
+
+
+def encuadre_lotes(
+    lotes: list | None,
+    pad_frac: float = 0.06,
+    fallback_center: list | None = None,
+    fallback_zoom: int = FALLBACK_ZOOM,
+) -> tuple[list, int, list | None]:
+    """
+    Calcula dinámicamente la envolvente total (bounding box) de uno o múltiples lotes,
+    retornando `(centro_dinamico, zoom_dinamico, bounds_sw_ne_con_margen)`.
+    """
+    geoms = [shape(l["geom"]) for l in (lotes or []) if l.get("geom")]
+    geoms = [g for g in geoms if g is not None and not g.is_empty]
+    if not geoms:
+        return list(fallback_center or FALLBACK_CENTER), int(fallback_zoom), None
+    union = unary_union(geoms) if len(geoms) > 1 else geoms[0]
+    min_lon, min_lat, max_lon, max_lat = union.bounds
+    c_lat = 0.5 * (min_lat + max_lat)
+    c_lon = 0.5 * (min_lon + max_lon)
+    span_lat = max(max_lat - min_lat, 1e-4)
+    span_lon = max(max_lon - min_lon, 1e-4)
+    pad_lat = max(span_lat * pad_frac, 0.0004)
+    pad_lon = max(span_lon * pad_frac, 0.0004)
+    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
+    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
+    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
+
 
 # ════════════════════════════════════════════════════════════
 # MAPA BASE
 # ════════════════════════════════════════════════════════════
 def build_mapa(
-    center: list,
-    zoom: int,
+    center: list | None = None,
+    zoom: int | None = None,
     lotes: list | None = None,   # [{"nombre": str, "geom": dict, "color": str}]
     allow_draw: bool = False,
 ) -> folium.Map:
     """
-    Construye un mapa Folium con imagen satelital.
-    lotes: lista de lotes a renderizar con su color individual.
+    Construye un mapa Folium con imagen satelital ajustado dinámicamente a la envolvente de `lotes`.
     """
-    m = folium.Map(location=center, zoom_start=zoom, tiles=None)
+    dyn_center, dyn_zoom, bounds_sw_ne = encuadre_lotes(
+        lotes, fallback_center=center or FALLBACK_CENTER, fallback_zoom=zoom or FALLBACK_ZOOM
+    )
+    m = folium.Map(location=dyn_center, zoom_start=dyn_zoom, tiles=None)
+    if bounds_sw_ne is not None:
+        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
     folium.TileLayer(
         tiles=(
             "https://server.arcgisonline.com/ArcGIS/rest/services/"
@@ -141,23 +177,28 @@ def leyenda_gradiente_html(
 
 
 def build_mapa_tematico(
-    center: list,
-    zoom: int,
-    tile_url: str,
-    nombre_capa: str,
-    lotes: list,
-    palette: list,
-    val_min: float,
-    val_max: float,
-    titulo_leyenda: str,
+    center: list | None = None,
+    zoom: int | None = None,
+    tile_url: str = "",
+    nombre_capa: str = "",
+    lotes: list | None = None,
+    palette: list | None = None,
+    val_min: float = 0.0,
+    val_max: float = 1.0,
+    titulo_leyenda: str = "",
     unidad: str = "",
     capas_extra: list | None = None,  # [{"tile_url": str, "nombre": str}]
 ) -> folium.Map:
     """
-    Construye un mapa Folium con raster temático GEE + contornos + leyenda.
-    capas_extra: capas adicionales que el usuario puede activar/desactivar.
+    Construye un mapa Folium con raster temático GEE + contornos + leyenda,
+    ajustando dinámicamente el encuadre y zoom a la envolvente total de `lotes`.
     """
-    m = folium.Map(location=center, zoom_start=zoom, tiles=None)
+    dyn_center, dyn_zoom, bounds_sw_ne = encuadre_lotes(
+        lotes, fallback_center=center or FALLBACK_CENTER, fallback_zoom=zoom or FALLBACK_ZOOM
+    )
+    m = folium.Map(location=dyn_center, zoom_start=dyn_zoom, tiles=None)
+    if bounds_sw_ne is not None:
+        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
 
     # Satélite base
     folium.TileLayer(

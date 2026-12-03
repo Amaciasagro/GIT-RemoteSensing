@@ -23,7 +23,7 @@ st.set_page_config(
 # ── Imports propios ──────────────────────────────────────────
 from config import CSS_GLOBAL, CSS_WATERMARK
 from gee_client import init_gee, descargar_era5
-from map_utils import build_mapa, bbox_lotes, exportar_mapa_html
+from map_utils import build_mapa, bbox_lotes, encuadre_lotes, exportar_mapa_html
 from ui.sidebar import render_sidebar
 from ui.tab_series import render_tab_series
 from ui.tab_anomalias import render_tab_anomalias
@@ -120,11 +120,8 @@ if not st.session_state["analizado"]:
         f"**{len(lotes)} lote(s) definido(s).** "
         "Podés seguir agregando lotes o presionar **Analizar lotes** en la barra lateral."
     )
-    # Mostrar lotes actuales en el mapa de dibujo
-    center = bbox_lotes(lotes)
+    # Mostrar lotes actuales en el mapa de dibujo ajustado dinámicamente a la envolvente total
     mapa_previo = build_mapa(
-        center=center,
-        zoom=10 if len(lotes) == 1 else 8,
         lotes=lotes,
         allow_draw=True,
     )
@@ -176,11 +173,11 @@ if run_btn and lotes:
 
         prog.progress(1.0, text="✅ Descarga completa")
 
-    # Actualizar center/zoom al primer lote
+    # Actualizar center/zoom dinámicamente según la envolvente total de todos los lotes
     if lotes:
-        first = lotes[0]
-        st.session_state["map_center"] = [first["lat"], first["lon"]]
-        st.session_state["map_zoom"]   = 12
+        dyn_c, dyn_z, _ = encuadre_lotes(lotes)
+        st.session_state["map_center"] = dyn_c
+        st.session_state["map_zoom"]   = dyn_z
 
     st.session_state["analizado"] = True
     st.rerun()

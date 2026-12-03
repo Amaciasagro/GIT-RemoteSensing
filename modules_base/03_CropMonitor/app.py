@@ -13,7 +13,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from shapely.geometry import shape, mapping
 from shapely.ops import unary_union
-import json, io, zipfile, tempfile, os, warnings
+import json, io, zipfile, tempfile, os, warnings, math
 from google.oauth2.credentials import Credentials
 warnings.filterwarnings("ignore")
 
@@ -217,13 +217,56 @@ def get_tile_url(aoi_json, start_date, end_date, layer, max_clouds, k, L):
 
 
 # ════════════════════════════════════════════════════════════
-# MAPA FOLIUM
+# MAPA FOLIUM (ENCUADRE DINÁMICO)
 # ════════════════════════════════════════════════════════════
-def build_folium_map(center, zoom, aoi_geojson=None,
+FALLBACK_MAP_CENTER = [33.57, -101.85]
+FALLBACK_MAP_ZOOM = 5
+
+
+def calcular_encuadre_dinamico(
+    aoi_geojson=None,
+    pad_frac: float = 0.06,
+    fallback_center=None,
+    fallback_zoom: int = FALLBACK_MAP_ZOOM,
+):
+    """Calcula la envolvente total (bounding box), centro, zoom inicial y `bounds` con margen para el AOI."""
+    geoms = []
+    if aoi_geojson:
+        try:
+            g_raw = aoi_geojson.get("geometry") if isinstance(aoi_geojson, dict) and "geometry" in aoi_geojson else aoi_geojson
+            shp_a = shape(g_raw)
+            if not shp_a.is_empty:
+                geoms.append(shp_a)
+        except Exception:
+            pass
+    if not geoms:
+        return list(fallback_center or FALLBACK_MAP_CENTER), int(fallback_zoom), None
+    union = unary_union(geoms) if len(geoms) > 1 else geoms[0]
+    min_lon, min_lat, max_lon, max_lat = union.bounds
+    c_lat = 0.5 * (min_lat + max_lat)
+    c_lon = 0.5 * (min_lon + max_lon)
+    span_lat = max(max_lat - min_lat, 1e-4)
+    span_lon = max(max_lon - min_lon, 1e-4)
+    pad_lat = max(span_lat * pad_frac, 0.0004)
+    pad_lon = max(span_lon * pad_frac, 0.0004)
+    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
+    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
+    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
+
+
+def build_folium_map(center=None, zoom=None, aoi_geojson=None,
                      tile_url=None, layer_name="Capa",
                      rgb_url=None, rgb_label="Satélite dinámico",
                      allow_draw=False) -> folium.Map:
-    m = folium.Map(location=center, zoom_start=zoom, tiles=None)
+    dyn_center, dyn_zoom, bounds_sw_ne = calcular_encuadre_dinamico(
+        aoi_geojson=aoi_geojson,
+        fallback_center=center or FALLBACK_MAP_CENTER,
+        fallback_zoom=zoom or FALLBACK_MAP_ZOOM,
+    )
+    m = folium.Map(location=dyn_center, zoom_start=dyn_zoom, tiles=None)
+    if bounds_sw_ne is not None:
+        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
 
     # Basemap satelital estático (Esri)
     folium.TileLayer(
@@ -275,8 +318,17 @@ def build_folium_map(center, zoom, aoi_geojson=None,
 # ════════════════════════════════════════════════════════════
 # MAPA DUAL (ESPEJO) PARA COMPARAR
 # ════════════════════════════════════════════════════════════
-def build_dual_folium_map(center, zoom, aoi_geojson, url1, url2, name1, name2, url_rgb1=None, url_rgb2=None) -> folium.plugins.DualMap:
-    m = DualMap(location=center, zoom_start=zoom, tiles=None)
+def build_dual_folium_map(center=None, zoom=None, aoi_geojson=None, url1="", url2="", name1="", name2="",
+                          url_rgb1=None, url_rgb2=None) -> folium.plugins.DualMap:
+    dyn_center, dyn_zoom, bounds_sw_ne = calcular_encuadre_dinamico(
+        aoi_geojson=aoi_geojson,
+        fallback_center=center or FALLBACK_MAP_CENTER,
+        fallback_zoom=zoom or FALLBACK_MAP_ZOOM,
+    )
+    m = DualMap(location=dyn_center, zoom_start=dyn_zoom, tiles=None)
+    if bounds_sw_ne is not None:
+        m.m1.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        m.m2.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
 
     # Base satelital estática para ambos mapas
     base_url = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
@@ -500,11 +552,10 @@ def main():
                 st.session_state["analysis_params"]    = dict(
                     max_clouds=max_nubes, k=k_ext, L=savi_l
                 )
-                # Centrar mapa en el lote
-                shp = shape(st.session_state["aoi"])
-                cx, cy = shp.centroid.x, shp.centroid.y
-                st.session_state["map_center"] = [cy, cx]
-                st.session_state["map_zoom"]   = 14
+                # Ajustar mapa dinámicamente a la envolvente del lote
+                dyn_c, dyn_z, _ = calcular_encuadre_dinamico(aoi_geojson=st.session_state["aoi"])
+                st.session_state["map_center"] = dyn_c
+                st.session_state["map_zoom"]   = dyn_z
             except Exception as e:
                 st.error(f"Error al procesar: {e}")
     
@@ -623,10 +674,7 @@ def main():
                     params["max_clouds"], params["k"], params["L"]
                 )
                 
-                # ¡FALTABA ESTO! Crear el mapa antes de mandarlo a st_folium
                 m = build_folium_map(
-                    center=center, 
-                    zoom=zoom, 
                     aoi_geojson=st.session_state["aoi"],
                     tile_url=url1, 
                     layer_name=LAYER_LABELS[layer1],
@@ -693,9 +741,8 @@ def main():
                 
                 st.caption(f"Comparando **{LAYER_LABELS[layer1]} ({fecha_izq})** vs **{LAYER_LABELS[layer2]} ({fecha_der})**")
                 
-                # Creamos el DualMap pasándole las 4 URLs (2 índices y 2 satélites)
                 m_dual = build_dual_folium_map(
-                    center, zoom, st.session_state["aoi"], 
+                    None, None, st.session_state["aoi"], 
                     url1, url2, 
                     f"{LAYER_LABELS[layer1]} ({fecha_izq})", 
                     f"{LAYER_LABELS[layer2]} ({fecha_der})",

@@ -1,8 +1,83 @@
 """Folium maps: base map, AOI drawing and raster thematic layers with gradients."""
+import math
 import numpy as np
 import folium
 from folium import plugins
 import branca.colormap as bcm
+
+FALLBACK_CENTRO = [39.50, -98.35]
+FALLBACK_ZOOM = 4
+
+
+def _extraer_bbox_wm(item):
+    """Extract `(min_lon, min_lat, max_lon, max_lat)` from AOI/watershed dict, `((s,w),(n,e))` bounds, GeoJSON, Shapely, or GeoDataFrame."""
+    from shapely.geometry import shape
+
+    if item is None:
+        return None
+    if hasattr(item, "total_bounds"):
+        tb = item.total_bounds
+        if len(tb) == 4 and all(math.isfinite(float(v)) for v in tb):
+            return float(tb[0]), float(tb[1]), float(tb[2]), float(tb[3])
+        return None
+    if hasattr(item, "bounds") and not isinstance(item, dict):
+        b = item.bounds
+        if len(b) == 4 and all(math.isfinite(float(v)) for v in b):
+            return float(b[0]), float(b[1]), float(b[2]), float(b[3])
+        return None
+    if isinstance(item, dict):
+        if "bounds" in item and isinstance(item["bounds"], (list, tuple)) and len(item["bounds"]) == 4:
+            b = item["bounds"]
+            return float(b[0]), float(b[1]), float(b[2]), float(b[3])
+        if "geom" in item and item["geom"]:
+            return _extraer_bbox_wm(item["geom"])
+        if "features_geojson" in item and item["features_geojson"]:
+            return _extraer_bbox_wm(item["features_geojson"])
+        if item.get("type") == "FeatureCollection":
+            cajas = [_extraer_bbox_wm(f) for f in item.get("features", [])]
+            cajas = [c for c in cajas if c is not None]
+            if not cajas:
+                return None
+            return min(c[0] for c in cajas), min(c[1] for c in cajas), max(c[2] for c in cajas), max(c[3] for c in cajas)
+        if item.get("type") == "Feature" and item.get("geometry"):
+            return _extraer_bbox_wm(item["geometry"])
+        if "type" in item and "coordinates" in item:
+            shp = shape(item)
+            return shp.bounds if not shp.is_empty else None
+    if isinstance(item, (list, tuple)):
+        if (
+            len(item) == 2
+            and isinstance(item[0], (list, tuple))
+            and isinstance(item[1], (list, tuple))
+            and len(item[0]) == 2
+            and len(item[1]) == 2
+            and all(isinstance(v, (int, float, np.floating, np.integer)) for p in item for v in p)
+        ):
+            (s, w), (n, e) = item
+            return float(w), float(s), float(e), float(n)
+        cajas = [_extraer_bbox_wm(x) for x in item]
+        cajas = [c for c in cajas if c is not None]
+        if cajas:
+            return min(c[0] for c in cajas), min(c[1] for c in cajas), max(c[2] for c in cajas), max(c[3] for c in cajas)
+    return None
+
+
+def encuadre_geometria(objetos=None, pad_frac=0.06, fallback_centro=None, fallback_zoom=FALLBACK_ZOOM):
+    """Compute total bounding box, dynamic center, initial zoom, and padded `bounds_sw_ne`."""
+    bbox = _extraer_bbox_wm(objetos)
+    if bbox is None:
+        return list(fallback_centro or FALLBACK_CENTRO), int(fallback_zoom), None
+    min_lon, min_lat, max_lon, max_lat = bbox
+    c_lat = 0.5 * (min_lat + max_lat)
+    c_lon = 0.5 * (min_lon + max_lon)
+    span_lat = max(max_lat - min_lat, 1e-4)
+    span_lon = max(max_lon - min_lon, 1e-4)
+    pad_lat = max(span_lat * pad_frac, 0.0004)
+    pad_lon = max(span_lon * pad_frac, 0.0004)
+    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
+    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
+    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
 
 ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 ESRI_DARK = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
@@ -34,9 +109,14 @@ CAPAS = {
 }
 
 
-def mapa_base(centro, zoom=14, dibujo=False, satelite_primero=False):
-    """Folium map with Google Satellite, Esri Satellite and Dark basemaps and, optionally, drawing tools."""
-    m = folium.Map(location=centro, zoom_start=zoom, tiles=None, control_scale=True)
+def mapa_base(centro=None, zoom=None, dibujo=False, satelite_primero=False, aoi=None):
+    """Folium map with satellite/dark basemaps dynamically fitted to the total bounding box of `aoi` (or safe fallback)."""
+    dyn_c, dyn_z, bounds_sw_ne = encuadre_geometria(
+        aoi, fallback_centro=centro or FALLBACK_CENTRO, fallback_zoom=zoom or FALLBACK_ZOOM
+    )
+    m = folium.Map(location=dyn_c, zoom_start=dyn_z, tiles=None, control_scale=True)
+    if bounds_sw_ne is not None:
+        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
     oscuro = dict(tiles=ESRI_DARK, attr="Esri", name="Dark", show=not satelite_primero)
     gsat = dict(tiles=GOOGLE_SAT, attr="Google Satellite", name="Google Satellite", show=False)
     ghyb = dict(tiles=GOOGLE_HYB, attr="Google Hybrid", name="Google Hybrid", show=False)
@@ -81,12 +161,15 @@ def agregar_red_drenaje(m, red_drenaje, criterio_grosor="grosor_px"):
     ).add_to(m)
 
 
-def agregar_aoi(m, geom, cuenca_geom=None, cuenca_meta=None, campo_metrica=None, etiqueta_metrica=None):
+def agregar_aoi(m, geom, cuenca_geom=None, cuenca_meta=None, campo_metrica=None, etiqueta_metrica=None, ajustar_vista=True):
     """
-    Outline of the AOI and, optionally, of the hydrological subwatersheds.
-    If `campo_metrica` is specified (e.g. 'lamina_mean_mm' or 'lamina_max_mm'), applies border color and width
-    proportional to the hydrological magnitude of each subwatershed.
+    Outline of the AOI and, optionally, hydrological subwatersheds, automatically fitting `fit_bounds`
+    to the total bounding box of the displayed domain.
     """
+    if ajustar_vista and hasattr(m, "fit_bounds"):
+        _, _, bounds_sw_ne = encuadre_geometria([geom, cuenca_geom, cuenca_meta])
+        if bounds_sw_ne is not None:
+            m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
     if cuenca_meta and isinstance(cuenca_meta, dict) and cuenca_meta.get("features_geojson"):
         feats = cuenca_meta["features_geojson"].get("features", [])
         usar_mag = campo_metrica and feats and (campo_metrica in feats[0].get("properties", {}))
@@ -261,8 +344,8 @@ def mapa_resultado(res, nombre_capa, opacidad, aoi_geom, umbral, cuenca_geom=Non
     info = _preparar_rgba_capa(res, nombre_capa, opacidad, recortar_aoi=recortar_aoi, arr_override=arr_override)
     clave, anclas, vmin, vmax, rgba = info["clave"], info["anclas"], info["vmin"], info["vmax"], info["rgba"]
 
-    (s, w), (n, e) = res["bounds"]
-    m = mapa_base([(s + n) / 2, (w + e) / 2], zoom=14 if cuenca_geom else 15, satelite_primero=True)
+    objetos_encuadre = [aoi_geom] if (recortar_aoi and cuenca_geom is None and cuenca_meta is None) else [aoi_geom, cuenca_geom, cuenca_meta, res.get("bounds")]
+    m = mapa_base(satelite_primero=True, aoi=objetos_encuadre)
     if s2_rgb is not None and s2_rgb.ndim == 3:
         etq_s2 = f"🛰️ Sentinel-2 ({s2_fecha})" if s2_fecha else "🛰️ Sentinel-2 (event date)"
         folium.raster_layers.ImageOverlay(
@@ -277,6 +360,7 @@ def mapa_resultado(res, nombre_capa, opacidad, aoi_geom, umbral, cuenca_geom=Non
         cuenca_meta=cuenca_meta,
         campo_metrica=campo_metrica_sub,
         etiqueta_metrica=etiqueta_metrica_sub,
+        ajustar_vista=False,
     )
     if red_drenaje is not None:
         agregar_red_drenaje(m, red_drenaje, criterio_grosor=criterio_grosor_red)
@@ -300,10 +384,12 @@ def mapa_comparativo_2d(res, capa_izq, capa_der, opacidad, aoi_geom, umbral, cue
     info_izq = _preparar_rgba_capa(res, capa_izq, opacidad, recortar_aoi=recortar_aoi, arr_override=arr_override_izq)
     info_der = _preparar_rgba_capa(res, capa_der, opacidad, recortar_aoi=recortar_aoi, arr_override=arr_override_der)
 
-    (s, w), (n, e) = res["bounds"]
-    centro = [(s + n) / 2, (w + e) / 2]
-    zoom = 14 if cuenca_geom else 15
-    dm = plugins.DualMap(location=centro, zoom_start=zoom, tiles=None, control_scale=True)
+    objetos_encuadre = [aoi_geom] if (recortar_aoi and cuenca_geom is None and cuenca_meta is None) else [aoi_geom, cuenca_geom, cuenca_meta, res.get("bounds")]
+    dyn_c, dyn_z, bounds_sw_ne = encuadre_geometria(objetos_encuadre)
+    dm = plugins.DualMap(location=dyn_c, zoom_start=dyn_z, tiles=None, control_scale=True)
+    if bounds_sw_ne is not None:
+        dm.m1.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        dm.m2.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
 
     for sub_m, nom_capa, info_c in ((dm.m1, capa_izq, info_izq), (dm.m2, capa_der, info_der)):
         oscuro = dict(tiles=ESRI_DARK, attr="Esri", name="Dark", show=False)
@@ -328,6 +414,7 @@ def mapa_comparativo_2d(res, capa_izq, capa_der, opacidad, aoi_geom, umbral, cue
             cuenca_meta=cuenca_meta,
             campo_metrica=campo_metrica_sub,
             etiqueta_metrica=etiqueta_metrica_sub,
+            ajustar_vista=False,
         )
         if red_drenaje is not None:
             agregar_red_drenaje(sub_m, red_drenaje, criterio_grosor=criterio_grosor_red)

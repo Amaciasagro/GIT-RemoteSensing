@@ -105,10 +105,7 @@ def render_tab_balance(
 
     st.markdown("#### 🗺️ Mapa de Balance Hídrico")
 
-    center = bbox_lotes(lotes)
     mapa = build_mapa_tematico(
-        center=center,
-        zoom=10,
         tile_url=tile_url,
         nombre_capa=nombre_capa,
         lotes=lotes,

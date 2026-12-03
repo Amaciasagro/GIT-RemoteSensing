@@ -82,8 +82,6 @@ def render_tab_series(lotes: list, datos_lotes: dict, t_base: float) -> None:
     with col_der:
         st.markdown("#### 🗺️ Lote")
         mapa = build_mapa(
-            center=[lote_info["lat"], lote_info["lon"]],
-            zoom=13,
             lotes=[lote_info],
         )
         st_folium(mapa, height=300, use_container_width=True,

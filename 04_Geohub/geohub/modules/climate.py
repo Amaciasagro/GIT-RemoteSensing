@@ -1,13 +1,28 @@
 """Climate module (Climate_analyzer): CHIRPS + ERA5-Land + recent-day gap filling (fallback network) and stations near the AOI."""
+import inspect
 import json
 
 import numpy as np
 import pandas as pd
 import streamlit as st
+from streamlit_folium import st_folium
 
 from ..config import tarjeta
-from ..core import state, export, charts
+from ..core import state, export, charts, maps
 from ..services import gee, recent_weather as rw
+
+_TABS_HAS_ON_CHANGE = "on_change" in inspect.signature(st.tabs).parameters
+
+
+def _tabs_compat(labels, key: str):
+    if _TABS_HAS_ON_CHANGE:
+        return st.tabs(labels, key=key, on_change="rerun")
+    return st.tabs(labels)
+
+
+def _tab_abierta(tab_obj) -> bool:
+    est = getattr(tab_obj, "open", None)
+    return True if est is None else bool(est)
 
 
 # ── Pure calculations (no Streamlit) ───────────────────────────────────────────
@@ -114,6 +129,428 @@ def _cards(items):
 
 def _f(v, fmt="{:.0f}"):
     return "—" if v is None or (isinstance(v, float) and np.isnan(v)) else fmt.format(v)
+
+
+def _render_mapas_tematicos(aoi, f_fin_rango, v_ini, v_fin, eventos):
+    """Renders the Spatial Thematic & Event Maps tab identical to `02_Climate_Analyzer/app.py`."""
+    st.markdown(
+        "<p style='color:#7a99b8; font-size:13px; margin-bottom:10px;'>"
+        "Pixel-by-pixel spatial visualization · CHIRPS + ERA5-Land · Google Earth Engine"
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+    fin_ref = pd.Timestamp(f_fin_rango).normalize()
+    ini_12m = (fin_ref - pd.DateOffset(years=1)).strftime("%Y-%m-%d")
+    fin_12m = fin_ref.strftime("%Y-%m-%d")
+
+    opciones_per = [
+        "🗓️ Last 12 months (Climate Analyzer standard)",
+        f"📅 Active window ({pd.Timestamp(v_ini):%Y-%m-%d} → {pd.Timestamp(v_fin):%Y-%m-%d})",
+    ]
+    if eventos is not None and not eventos.empty:
+        opciones_per.append("⛈️ Detected PP event")
+
+    c_per1, c_per2 = st.columns([2.2, 1.4])
+    modo_per = c_per1.radio(
+        "Spatial map period",
+        opciones_per,
+        horizontal=True,
+        key="clim_mapas_modo_periodo",
+    )
+
+    if modo_per.startswith("⛈️") and eventos is not None and not eventos.empty:
+        etq_ev = [
+            f"{pd.to_datetime(r.inicio):%Y-%m-%d} → {pd.to_datetime(r.fin):%Y-%m-%d} · {r.total_mm:.0f} mm ({r.dias} d)"
+            for r in eventos.itertuples()
+        ]
+        idx_ev = c_per2.selectbox(
+            "Select storm event to map",
+            range(len(etq_ev)),
+            format_func=lambda i: etq_ev[i],
+            key="clim_mapas_sel_evento",
+        )
+        f_map_ini = pd.to_datetime(eventos.loc[idx_ev, "inicio"]).strftime("%Y-%m-%d")
+        f_map_fin = pd.to_datetime(eventos.loc[idx_ev, "fin"]).strftime("%Y-%m-%d")
+    elif modo_per.startswith("📅"):
+        f_map_ini = pd.Timestamp(v_ini).strftime("%Y-%m-%d")
+        f_map_fin = pd.Timestamp(v_fin).strftime("%Y-%m-%d")
+    else:
+        f_map_ini, f_map_fin = ini_12m, fin_12m
+
+    aoi_nombre = aoi.get("nombre") or aoi.get("id") or "AOI"
+    aoi_slug = str(aoi.get("id", "aoi")).replace(" ", "_")
+    aoi_json = json.dumps(aoi["geom"])
+
+    sub_anom, sub_bal, sub_riesgo = _tabs_compat(
+        [
+            "🌧️ CHIRPS Anomalies",
+            "💧 Water Balance",
+            "🌡️ Thermal Risk",
+        ],
+        key="clim_subtabs_mapas",
+    )
+
+    # ── SUB-TAB 1: CHIRPS ANOMALIES ───────────────────────────
+    with sub_anom:
+        if _tab_abierta(sub_anom):
+            st.markdown("### 🌧️ CHIRPS Precipitation Anomalies")
+            fin_dt = pd.to_datetime(f_map_fin)
+            ini_dt = pd.to_datetime(f_map_ini)
+            if (fin_dt - ini_dt).days > 365:
+                ini_dt = fin_dt - pd.Timedelta(days=365)
+            periodo_label = f"{ini_dt.strftime('%d %b %Y')} → {fin_dt.strftime('%d %b %Y')}"
+            st.caption(
+                f"Analyzed period: **{periodo_label}** · "
+                f"Compared against the historical average of the last "
+                f"{gee.CHIRPS_BASELINE_YEARS} years for the equivalent day-of-year window."
+            )
+
+            tipo_mapa = st.radio(
+                "Anomaly type",
+                ["Absolute (mm)", "Percentage (%)"],
+                horizontal=True,
+                key="clim_anomalia_tipo",
+            )
+
+            with st.spinner("⏳ Computing CHIRPS spatial anomaly…"):
+                try:
+                    res_a = gee.mapa_anomalia_chirps(aoi_json, f_map_ini, f_map_fin)
+                except Exception as e_a:  # noqa: BLE001
+                    st.error(f"Error computing CHIRPS anomaly: {e_a}")
+                    res_a = None
+
+            if res_a is not None:
+                es_pct = "Percentage" in tipo_mapa
+                tile_url = res_a["tile_url_pct"] if es_pct else res_a["tile_url"]
+                unidad = "%" if es_pct else "mm"
+                val_min = -100 if es_pct else res_a["vis_min"]
+                val_max = 100 if es_pct else res_a["vis_max"]
+
+                st.markdown(f"#### Statistics — **{aoi_nombre}**")
+                m1, m2, m3, m4, m5 = st.columns(5)
+                m1.metric("🌧️ Period rainfall", f"{res_a['precip_actual_mm']:.0f} mm")
+                m2.metric("📊 Historical mean", f"{res_a['precip_hist_mm']:.0f} mm")
+                anom_mm = res_a["anomalia_mm"]
+                m3.metric(
+                    "⚠️ Mean anomaly",
+                    f"{anom_mm:+.0f} mm",
+                    delta="Deficit" if anom_mm < 0 else "Excess",
+                    delta_color="inverse" if anom_mm < 0 else "normal",
+                )
+                m4.metric("📉 Min anomaly", f"{res_a['anomalia_min']:+.0f} mm")
+                m5.metric("📈 Max anomaly", f"{res_a['anomalia_max']:+.0f} mm")
+
+                st.divider()
+
+                anom_pct = res_a["anomalia_pct"]
+                if anom_pct <= -30:
+                    nivel, color_alerta = "⚠️ Severe water deficit", "red"
+                elif anom_pct <= -10:
+                    nivel, color_alerta = "🟠 Moderate deficit", "orange"
+                elif anom_pct >= 30:
+                    nivel, color_alerta = "🔵 Significant excess", "blue"
+                elif anom_pct >= 10:
+                    nivel, color_alerta = "🟢 Slight excess", "green"
+                else:
+                    nivel, color_alerta = "✅ Normal condition", "green"
+
+                st.markdown(
+                    f"<div style='background:#111c2a; border-radius:8px; "
+                    f"padding:10px 16px; border-left: 4px solid {color_alerta}; margin-bottom:10px;'>"
+                    f"<b>Moisture condition:</b> {nivel} "
+                    f"(<b>{anom_pct:+.1f}%</b> vs. historical mean)"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
+
+                st.markdown("#### 🗺️ Anomaly Map")
+                mapa_a = maps.mapa_tematico_clima(
+                    aoi=aoi,
+                    tile_url=tile_url,
+                    nombre_capa=f"Anomaly {unidad}",
+                    palette=res_a["palette"],
+                    val_min=val_min,
+                    val_max=val_max,
+                    titulo_leyenda=f"Precipitation anomaly ({unidad})",
+                    unidad=unidad,
+                )
+                st_folium(
+                    mapa_a,
+                    height=480,
+                    use_container_width=True,
+                    returned_objects=[],
+                    key=f"mapa_anomalia_{aoi_slug}_{unidad}_{f_map_ini}_{f_map_fin}",
+                )
+                st.download_button(
+                    "⬇️ Download map (.html)",
+                    data=maps.exportar_mapa_html(mapa_a),
+                    file_name=f"chirps_anomaly_{aoi_slug}_{f_map_ini}_{f_map_fin}.html",
+                    mime="text/html",
+                    key="dl_html_anomalia_chirps",
+                )
+
+            with st.expander("ℹ️ Methodology"):
+                st.markdown(f"""
+**Source:** CHIRPS (Climate Hazards Group InfraRed Precipitation with Station data)  
+**Spatial resolution:** ~5 km (~0.05°)  
+**Reference baseline:** last {gee.CHIRPS_BASELINE_YEARS} calendar years  
+**Calculation:**
+- Cumulative precipitation of the analyzed period (mm)
+- Historical average for the same day-of-year range across the baseline
+- Absolute anomaly = Current − Historical (mm)  
+- Percentage anomaly = (Current − Historical) / Historical × 100 (%)
+
+**Map interpretation:**  
+🟥 Red tones → water deficit (rainfall < normal)  
+⬜ White → normal condition  
+🟦 Blue tones → excess rainfall  
+                """)
+
+    # ── SUB-TAB 2: WATER BALANCE ──────────────────────────────
+    with sub_bal:
+        if _tab_abierta(sub_bal):
+            st.markdown("### 💧 Spatial Water Balance")
+            st.caption(
+                f"Pixel-by-pixel difference (**{f_map_ini} → {f_map_fin}**) between cumulative precipitation (CHIRPS) "
+                "and potential evapotranspiration estimated from ERA5-Land (Hargreaves-Samani)."
+            )
+
+            capa_visible = st.radio(
+                "Layer to display",
+                ["Balance (P - ETo)", "Precipitation only (CHIRPS)", "ETo only (ERA5)"],
+                horizontal=True,
+                key="clim_balance_capa",
+            )
+
+            with st.spinner("⏳ Computing spatial water balance…"):
+                try:
+                    res_b = gee.mapa_balance_hidrico(aoi_json, f_map_ini, f_map_fin)
+                except Exception as e_b:  # noqa: BLE001
+                    st.error(f"Error computing water balance: {e_b}")
+                    res_b = None
+
+            if res_b is not None:
+                st.markdown(f"#### Statistics — **{aoi_nombre}**")
+                b1, b2, b3, b4 = st.columns(4)
+                b1.metric("🌧️ Mean Precip. (CHIRPS)", f"{res_b['precip_mean']:.0f} mm")
+                b2.metric("💧 Mean ETo (ERA5-HS)", f"{res_b['eto_mean']:.0f} mm")
+                bal = res_b["balance_mean"]
+                b3.metric(
+                    "⚖️ Mean Balance",
+                    f"{bal:+.0f} mm",
+                    delta="Surplus" if bal >= 0 else "Deficit",
+                    delta_color="normal" if bal >= 0 else "inverse",
+                )
+                b4.metric("📊 Spatial range", f"{res_b['balance_min']:+.0f} / {res_b['balance_max']:+.0f} mm")
+
+                st.divider()
+
+                vmax_acum = res_b.get("vis_acum_max", 800)
+                if "Balance" in capa_visible:
+                    tile_url = res_b["tile_url_balance"]
+                    palette = res_b["palette"]
+                    val_min, val_max = res_b["vis_min"], res_b["vis_max"]
+                    titulo_ley = "Water balance (mm)"
+                    nombre_capa = "Balance P - ETo"
+                elif "Precipitation" in capa_visible:
+                    tile_url = res_b["tile_url_chirps"]
+                    palette = gee.PALETA_PRECIPITACION
+                    val_min, val_max = 0, vmax_acum
+                    titulo_ley = "CHIRPS Precipitation (mm)"
+                    nombre_capa = "CHIRPS Precipitation"
+                else:
+                    tile_url = res_b["tile_url_eto"]
+                    palette = list(reversed(gee.PALETA_TEMPERATURA))
+                    val_min, val_max = 0, vmax_acum
+                    titulo_ley = "Estimated ETo (mm)"
+                    nombre_capa = "ETo ERA5"
+
+                capas_extra = [
+                    {"tile_url": res_b["tile_url_balance"], "nombre": "Balance P - ETo"},
+                    {"tile_url": res_b["tile_url_chirps"], "nombre": "CHIRPS Precipitation"},
+                    {"tile_url": res_b["tile_url_eto"], "nombre": "ETo ERA5"},
+                ]
+
+                st.markdown("#### 🗺️ Water Balance Map")
+                mapa_b = maps.mapa_tematico_clima(
+                    aoi=aoi,
+                    tile_url=tile_url,
+                    nombre_capa=nombre_capa,
+                    palette=palette,
+                    val_min=val_min,
+                    val_max=val_max,
+                    titulo_leyenda=titulo_ley,
+                    unidad="mm",
+                    capas_extra=[c for c in capas_extra if c["nombre"] != nombre_capa],
+                )
+                st_folium(
+                    mapa_b,
+                    height=480,
+                    use_container_width=True,
+                    returned_objects=[],
+                    key=f"mapa_balance_{aoi_slug}_{nombre_capa}_{f_map_ini}_{f_map_fin}",
+                )
+                st.download_button(
+                    "⬇️ Download map (.html)",
+                    data=maps.exportar_mapa_html(mapa_b),
+                    file_name=f"water_balance_{aoi_slug}_{f_map_ini}_{f_map_fin}.html",
+                    mime="text/html",
+                    key="dl_html_balance_hidrico",
+                )
+
+                if "Balance" in capa_visible:
+                    st.markdown("**Balance map color guide:**")
+                    col_a, col_b, col_c = st.columns(3)
+                    col_a.error("🟥 Dark red — Severe water stress (deficit)")
+                    col_b.warning("🟡 Yellow — Neutral condition (±50 mm)")
+                    col_c.success("🟢 Dark green — Water surplus (excess)")
+
+            with st.expander("ℹ️ Methodology"):
+                st.markdown("""
+**Precipitation source:** CHIRPS (~5 km, daily)  
+**Temperature / radiation source:** ERA5-Land (~11 km, daily)  
+**ETo:** Simplified Hargreaves-Samani (pixel-by-pixel raster calculation)  
+> ETo = 0.0023 × (Tmean + 17.8) × √(Tmax − Tmin) × Ra × 0.408
+
+**Balance = P (CHIRPS) − ETo (ERA5-HS)**
+
+ETo is reprojected to CHIRPS resolution (~5 km) before subtraction.  
+The map reflects the spatial distribution of water stress across the AOI and surroundings.
+                """)
+
+    # ── SUB-TAB 3: THERMAL RISK ───────────────────────────────
+    with sub_riesgo:
+        if _tab_abierta(sub_riesgo):
+            st.markdown("### 🌡️ Thermal Risk Zoning (Frost & Extreme Heat Events)")
+            cr1, cr2, cr3 = st.columns([1.6, 1.0, 1.0])
+            riesgo_tipo = cr1.radio(
+                "Risk event type",
+                ["🧊 Frost (Tmin)", "🔥 Extreme heat (Tmax)"],
+                horizontal=True,
+                key="clim_riesgo_tipo",
+            )
+            t_helada = float(cr2.number_input(
+                "🧊 Frost threshold Tmin (°C)",
+                min_value=-15.0, max_value=15.0, value=3.0, step=0.5,
+                key="clim_map_t_helada",
+            ))
+            t_calor = float(cr3.number_input(
+                "🔥 Extreme heat threshold Tmax (°C)",
+                min_value=25.0, max_value=50.0, value=35.0, step=0.5,
+                key="clim_map_t_calor",
+            ))
+
+            st.caption(
+                f"Pixel-by-pixel day count (**{f_map_ini} → {f_map_fin}**, ERA5-Land) with "
+                f"Tmin < **{t_helada:.1f}°C** (frost) or Tmax > **{t_calor:.1f}°C** (heat stress)."
+            )
+
+            with st.spinner("⏳ Counting thermal risk event days…"):
+                try:
+                    res_r = gee.mapa_riesgo_termico(aoi_json, f_map_ini, f_map_fin, t_helada, t_calor)
+                except Exception as e_r:  # noqa: BLE001
+                    st.error(f"Error computing thermal risk: {e_r}")
+                    res_r = None
+
+            if res_r is not None:
+                n_dias = res_r["n_dias_total"]
+                st.markdown(f"#### Statistics — **{aoi_nombre}** ({n_dias} days analyzed)")
+                es_helada = "Frost" in riesgo_tipo
+
+                if es_helada:
+                    dias_m = res_r["helada_dias_mean"]
+                    dias_x = res_r["helada_dias_max"]
+                    pct = dias_m / n_dias * 100.0 if n_dias > 0 else 0.0
+                    k1, k2, k3, k4 = st.columns(4)
+                    k1.metric("🧊 Frost days (mean)", f"{dias_m:.1f}")
+                    k2.metric("📍 Frost days (max px)", f"{dias_x:.0f}")
+                    k3.metric("📊 % days with frost", f"{pct:.1f}%")
+                    k4.metric("🌡️ Threshold", f"Tmin < {t_helada:.1f}°C")
+                    if pct > 20:
+                        st.error(f"⚠️ HIGH risk: {pct:.0f}% of days recorded frost.")
+                    elif pct > 10:
+                        st.warning(f"🟠 MODERATE risk: {pct:.0f}% of days with frost.")
+                    else:
+                        st.success(f"✅ Low risk: {pct:.0f}% of days with frost.")
+                else:
+                    dias_m = res_r["calor_dias_mean"]
+                    dias_x = res_r["calor_dias_max"]
+                    pct = dias_m / n_dias * 100.0 if n_dias > 0 else 0.0
+                    k1, k2, k3, k4 = st.columns(4)
+                    k1.metric("🔥 Extreme heat days (mean)", f"{dias_m:.1f}")
+                    k2.metric("📍 Heat days (max px)", f"{dias_x:.0f}")
+                    k3.metric("📊 % days with extreme heat", f"{pct:.1f}%")
+                    k4.metric("🌡️ Threshold", f"Tmax > {t_calor:.1f}°C")
+                    if pct > 20:
+                        st.error(f"⚠️ HIGH heat stress: {pct:.0f}% of days.")
+                    elif pct > 10:
+                        st.warning(f"🟠 MODERATE heat stress: {pct:.0f}% of days.")
+                    else:
+                        st.success(f"✅ Low heat stress: {pct:.0f}% of days.")
+
+                st.divider()
+                st.markdown("#### 🗺️ Thermal Risk Map")
+
+                if es_helada:
+                    tile_url = res_r["tile_url_helada"]
+                    palette = res_r["palette_helada"]
+                    vis = res_r["vis_helada"]
+                    titulo_ley = f"Days with Tmin < {t_helada:.1f}°C"
+                    nombre_capa = "Frost days"
+                    capa_extra = [{"tile_url": res_r["tile_url_calor"], "nombre": "Extreme heat days"}]
+                else:
+                    tile_url = res_r["tile_url_calor"]
+                    palette = res_r["palette_calor"]
+                    vis = res_r["vis_calor"]
+                    titulo_ley = f"Days with Tmax > {t_calor:.1f}°C"
+                    nombre_capa = "Extreme heat days"
+                    capa_extra = [{"tile_url": res_r["tile_url_helada"], "nombre": "Frost days"}]
+
+                mapa_r = maps.mapa_tematico_clima(
+                    aoi=aoi,
+                    tile_url=tile_url,
+                    nombre_capa=nombre_capa,
+                    palette=palette,
+                    val_min=vis["min"],
+                    val_max=vis["max"],
+                    titulo_leyenda=titulo_ley,
+                    unidad="days",
+                    capas_extra=capa_extra,
+                )
+                st_folium(
+                    mapa_r,
+                    height=480,
+                    use_container_width=True,
+                    returned_objects=[],
+                    key=f"mapa_riesgo_{aoi_slug}_{nombre_capa}_{t_helada}_{t_calor}_{f_map_ini}_{f_map_fin}",
+                )
+                st.download_button(
+                    "⬇️ Download map (.html)",
+                    data=maps.exportar_mapa_html(mapa_r),
+                    file_name=f"thermal_risk_{aoi_slug}_{f_map_ini}_{f_map_fin}.html",
+                    mime="text/html",
+                    key="dl_html_riesgo_termico",
+                )
+
+                if es_helada:
+                    st.caption("🟦 Deep blue = more frost days · ⬜ White = no frost days")
+                else:
+                    st.caption("🔴 Deep red = more extreme heat days · 🟡 Yellow = few heat-stress days")
+
+            with st.expander("ℹ️ Methodology"):
+                st.markdown(f"""
+**Source:** ERA5-Land (ECMWF) · Resolution ~11 km · Daily data  
+**Calculation:** For each pixel and each day in the period:
+- Frost: `Tmin (°C) < {t_helada:.1f}°C` → sum of TRUE days
+- Extreme heat: `Tmax (°C) > {t_calor:.1f}°C` → sum of TRUE days
+
+**Agronomic applications:**
+- Hybrid / cultivar tolerance selection
+- Safe planting window definition
+- Identification of higher-risk topographic zones
+- Crop insurance risk quantification
+                """)
 
 
 def render(ctx):
@@ -292,97 +729,117 @@ def render(ctx):
             ("Abs. max T", _f(m["t_max"], "{:.1f}"), "°C", "", "alerta"),
             ("Growing degree days (GDD)", _f(m["gdd"]), "°C·d", f"Umbral base {t_base:g} °C", "suelo")])
 
-    zoom = None
-    plot = df
-    df_est_plot = df_estacion
-    if modo != "Entire range":
-        plot = df[(df["fecha"] >= v_ini - pd.Timedelta(days=5)) & (df["fecha"] <= v_fin + pd.Timedelta(days=5))]
-        if df_est_plot is not None and not df_est_plot.empty:
-            df_est_plot = df_est_plot[(df_est_plot["fecha"] >= v_ini - pd.Timedelta(days=5)) & (df_est_plot["fecha"] <= v_fin + pd.Timedelta(days=5))]
-        zoom = (v_ini, v_fin)
-
-    st.plotly_chart(
-        charts.fig_clima(
-            plot, zoom, t_base=t_base,
-            df_estacion=df_est_plot if est_elegida is not None else None,
-            nombre_estacion=est_elegida["id"] if est_elegida is not None else None,
-        ),
-        use_container_width=True,
-        config=charts.CONFIG_PLOTLY_2D,
-        key="plt_clima_combinado",
+    tab_graficos, tab_mapas = _tabs_compat(
+        [
+            "📊  Charts & Tables",
+            "🗺️  Thematic Maps",
+        ],
+        key="clim_tabs_principal",
     )
 
-    t1, t2, t3, t4, t5 = st.tabs(["📅 Daily (PP and Climate)", "🗓️ Monthly", "⛈️ PP events", "📡 Nearby Station", "🩺 Quality and Fallback Network"])
-    with t1:
-        cols_num = [c for c in ("p_chirps", "p_era5", "p_reciente", "p_precip", "t_media", "t_min", "t_max", "pet") if c in w.columns]
-        out = w[["fecha", *cols_num]].copy()
-        out[cols_num] = out[cols_num].round(2)
-        if "swvl1" in w.columns:
-            out["swvl1"] = w["swvl1"].round(3)
-        if "fuente_reciente" in w.columns:
-            out["fuente_dia"] = w["fuente_reciente"]
-        out = limpiar_fechas_tabla(out, cols_fecha=("fecha",))
-        st.dataframe(out, use_container_width=True, hide_index=True)
-        st.caption(
-            "📖 **Glossary of variables:** "
-            "**`p_chirps`**: P diaria CHIRPS (mm) · "
-            "**`p_era5`**: P diaria ERA5-Land + relleno (mm) · "
-            "**`p_reciente`**: rainfall of the latest days covered by the fallback network (mm) · "
-            "**`p_precip`**: active integrated precipitation series (mm) · "
-            "**`t_media` / `t_min` / `t_max`**: temperaturas diarias a 2 m (°C) · "
-            "**`pet`**: daily potential evapotranspiration (mm/day) · "
-            "**`swvl1`**: volumetric surface soil moisture 0–7 cm (m³/m³) · **`fuente_dia`**: provider of each record."
-        )
-        export.boton_csv(out, "clima_diario", "dl_clima_d")
-        export.registrar("clima_diario", out)
-    with t2:
-        mm = resumen_mensual(w)
-        st.plotly_chart(charts.fig_mensual(mm), use_container_width=True, config=charts.CONFIG_PLOTLY_2D, key="plt_clima_mensual")
-        st.dataframe(mm, use_container_width=True, hide_index=True)
-        st.caption(
-            "📖 **Glossary:** **`mes`**: year-month (`YYYY-MM`) · **`p_chirps` / `p_era5` / `p_precip`**: monthly cumulative rainfall (mm) · "
-            "**`t_media`**: monthly mean temperature (°C) · **`pet`**: monthly cumulative potential evapotranspiration (mm)."
-        )
-        export.boton_csv(mm, "clima_mensual", "dl_clima_m")
-        export.registrar("clima_mensual", mm)
-    with t3:
-        if eventos.empty:
-            st.info("No events with the current criteria.")
-        else:
-            ev = limpiar_fechas_tabla(eventos.round(1), cols_fecha=("inicio", "fin", "fecha_max"))
-            st.dataframe(ev, use_container_width=True, hide_index=True)
-            st.caption(
-                "📖 **Glossary:** **`inicio` / `fin`**: storm start and end dates · "
-                "**`dias`**: event duration in days · **`total_mm`**: cumulative rainfall of the event (mm) · "
-                "**`max_dia_mm`**: precipitation of the rainiest day of the event (mm) · **`fecha_max`**: date of the daily peak."
-            )
-            export.boton_csv(ev, "clima_eventos", "dl_clima_e")
-            export.registrar("clima_eventos", ev)
-    with t4:
-        if est_elegida is None:
-            st.info("Select an NWS/ASOS or experimental station in the top panel to view and download its normalized series.")
-        elif df_estacion is None or df_estacion.empty:
-            st.warning(f"Station `{est_elegida['id']}` returned no daily observations in this period.")
-        else:
-            df_st_out = df_estacion.rename(columns={"p_estacion": "p_precip"}).copy()
-            for col_r in ("p_precip", "t_media", "t_min", "t_max", "pet"):
-                if col_r in df_st_out.columns:
-                    df_st_out[col_r] = df_st_out[col_r].round(2)
-            df_st_out = limpiar_fechas_tabla(df_st_out, cols_fecha=("fecha",))
+    with tab_graficos:
+        if _tab_abierta(tab_graficos):
             st.markdown(
-                f"**Station:** `{est_elegida['id']}` — **{est_elegida['nombre']}** ({est_elegida['tipo']}) · "
-                f"Distance to AOI centroid: **{est_elegida['distancia_km']:.1f} km** · Source: `{fuente_est_txt}`"
+                "<p style='color:#7a99b8; font-size:13px; margin-bottom:10px;'>"
+                "CHIRPS + ERA5-Land time series · Agronomic metrics · Precipitation events & nearby stations"
+                "</p>",
+                unsafe_allow_html=True,
             )
-            st.dataframe(df_st_out, use_container_width=True, hide_index=True)
-            export.boton_csv(df_st_out, f"clima_estacion_{est_elegida['id']}", "dl_clima_est")
-            export.registrar(f"clima_estacion_{est_elegida['id']}", df_st_out)
-    with t5:
-        q_clean = limpiar_fechas_tabla(q, cols_fecha=("ultima_fecha",))
-        st.dataframe(q_clean, use_container_width=True, hide_index=True)
-        if meta_gap.get("avisos_soporte"):
-            with st.expander("Fallback network switching detail"):
-                for av_s in meta_gap["avisos_soporte"]:
-                    st.caption(f"• {av_s}")
-        both = df[["p_chirps", "p_era5"]].dropna()
-        if len(both) > 5:
-            st.caption(f"CHIRPS vs ERA5-Land correlation (daily P): r = {both.corr().iloc[0, 1]:.2f} · n = {len(both)}")
+            zoom = None
+            plot = df
+            df_est_plot = df_estacion
+            if modo != "Entire range":
+                plot = df[(df["fecha"] >= v_ini - pd.Timedelta(days=5)) & (df["fecha"] <= v_fin + pd.Timedelta(days=5))]
+                if df_est_plot is not None and not df_est_plot.empty:
+                    df_est_plot = df_est_plot[(df_est_plot["fecha"] >= v_ini - pd.Timedelta(days=5)) & (df_est_plot["fecha"] <= v_fin + pd.Timedelta(days=5))]
+                zoom = (v_ini, v_fin)
+
+            st.plotly_chart(
+                charts.fig_clima(
+                    plot, zoom, t_base=t_base,
+                    df_estacion=df_est_plot if est_elegida is not None else None,
+                    nombre_estacion=est_elegida["id"] if est_elegida is not None else None,
+                ),
+                use_container_width=True,
+                config=charts.CONFIG_PLOTLY_2D,
+                key="plt_clima_combinado",
+            )
+
+            t1, t2, t3, t4, t5 = st.tabs(["📅 Daily (PP and Climate)", "🗓️ Monthly", "⛈️ PP events", "📡 Nearby Station", "🩺 Quality and Fallback Network"])
+            with t1:
+                cols_num = [c for c in ("p_chirps", "p_era5", "p_reciente", "p_precip", "t_media", "t_min", "t_max", "pet") if c in w.columns]
+                out = w[["fecha", *cols_num]].copy()
+                out[cols_num] = out[cols_num].round(2)
+                if "swvl1" in w.columns:
+                    out["swvl1"] = w["swvl1"].round(3)
+                if "fuente_reciente" in w.columns:
+                    out["fuente_dia"] = w["fuente_reciente"]
+                out = limpiar_fechas_tabla(out, cols_fecha=("fecha",))
+                st.dataframe(out, use_container_width=True, hide_index=True)
+                st.caption(
+                    "📖 **Glossary of variables:** "
+                    "**`p_chirps`**: P diaria CHIRPS (mm) · "
+                    "**`p_era5`**: P diaria ERA5-Land + relleno (mm) · "
+                    "**`p_reciente`**: rainfall of the latest days covered by the fallback network (mm) · "
+                    "**`p_precip`**: active integrated precipitation series (mm) · "
+                    "**`t_media` / `t_min` / `t_max`**: temperaturas diarias a 2 m (°C) · "
+                    "**`pet`**: daily potential evapotranspiration (mm/day) · "
+                    "**`swvl1`**: volumetric surface soil moisture 0–7 cm (m³/m³) · **`fuente_dia`**: provider of each record."
+                )
+                export.boton_csv(out, "clima_diario", "dl_clima_d")
+                export.registrar("clima_diario", out)
+            with t2:
+                mm = resumen_mensual(w)
+                st.plotly_chart(charts.fig_mensual(mm), use_container_width=True, config=charts.CONFIG_PLOTLY_2D, key="plt_clima_mensual")
+                st.dataframe(mm, use_container_width=True, hide_index=True)
+                st.caption(
+                    "📖 **Glossary:** **`mes`**: year-month (`YYYY-MM`) · **`p_chirps` / `p_era5` / `p_precip`**: monthly cumulative rainfall (mm) · "
+                    "**`t_media`**: monthly mean temperature (°C) · **`pet`**: monthly cumulative potential evapotranspiration (mm)."
+                )
+                export.boton_csv(mm, "clima_mensual", "dl_clima_m")
+                export.registrar("clima_mensual", mm)
+            with t3:
+                if eventos.empty:
+                    st.info("No events with the current criteria.")
+                else:
+                    ev = limpiar_fechas_tabla(eventos.round(1), cols_fecha=("inicio", "fin", "fecha_max"))
+                    st.dataframe(ev, use_container_width=True, hide_index=True)
+                    st.caption(
+                        "📖 **Glossary:** **`inicio` / `fin`**: storm start and end dates · "
+                        "**`dias`**: event duration in days · **`total_mm`**: cumulative rainfall of the event (mm) · "
+                        "**`max_dia_mm`**: precipitation of the rainiest day of the event (mm) · **`fecha_max`**: date of the daily peak."
+                    )
+                    export.boton_csv(ev, "clima_eventos", "dl_clima_e")
+                    export.registrar("clima_eventos", ev)
+            with t4:
+                if est_elegida is None:
+                    st.info("Select an NWS/ASOS or experimental station in the top panel to view and download its normalized series.")
+                elif df_estacion is None or df_estacion.empty:
+                    st.warning(f"Station `{est_elegida['id']}` returned no daily observations in this period.")
+                else:
+                    df_st_out = df_estacion.rename(columns={"p_estacion": "p_precip"}).copy()
+                    for col_r in ("p_precip", "t_media", "t_min", "t_max", "pet"):
+                        if col_r in df_st_out.columns:
+                            df_st_out[col_r] = df_st_out[col_r].round(2)
+                    df_st_out = limpiar_fechas_tabla(df_st_out, cols_fecha=("fecha",))
+                    st.markdown(
+                        f"**Station:** `{est_elegida['id']}` — **{est_elegida['nombre']}** ({est_elegida['tipo']}) · "
+                        f"Distance to AOI centroid: **{est_elegida['distancia_km']:.1f} km** · Source: `{fuente_est_txt}`"
+                    )
+                    st.dataframe(df_st_out, use_container_width=True, hide_index=True)
+                    export.boton_csv(df_st_out, f"clima_estacion_{est_elegida['id']}", "dl_clima_est")
+                    export.registrar(f"clima_estacion_{est_elegida['id']}", df_st_out)
+            with t5:
+                q_clean = limpiar_fechas_tabla(q, cols_fecha=("ultima_fecha",))
+                st.dataframe(q_clean, use_container_width=True, hide_index=True)
+                if meta_gap.get("avisos_soporte"):
+                    with st.expander("Fallback network switching detail"):
+                        for av_s in meta_gap["avisos_soporte"]:
+                            st.caption(f"• {av_s}")
+                both = df[["p_chirps", "p_era5"]].dropna()
+                if len(both) > 5:
+                    st.caption(f"CHIRPS vs ERA5-Land correlation (daily P): r = {both.corr().iloc[0, 1]:.2f} · n = {len(both)}")
+
+    with tab_mapas:
+        if _tab_abierta(tab_mapas):
+            _render_mapas_tematicos(aoi, f_fin, v_ini, v_fin, eventos)

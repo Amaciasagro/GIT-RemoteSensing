@@ -393,8 +393,7 @@ def render_tab_configuracion():
 
     ok = False
     if metodo.startswith("✏️"):
-        centro, zoom = ([aoi["lat"], aoi["lon"]], 14 if cuenca else 15) if aoi else ([39.5, -98.35], 4)
-        m = mapa_base(centro, zoom, dibujo=True, satelite_primero=True)
+        m = mapa_base(dibujo=True, satelite_primero=True, aoi=[aoi, cuenca] if (aoi and cuenca) else aoi)
         if aoi:
             agregar_aoi(m, aoi["geom"], cuenca_geom=cuenca["geom"] if cuenca else None, cuenca_meta=cuenca)
             if st.session_state.get("red_drenaje"):
@@ -441,7 +440,7 @@ def render_tab_configuracion():
         _cols_tarjetas(tarjetas_aoi)
 
         if not metodo.startswith("✏️"):
-            m = mapa_base([aoi["lat"], aoi["lon"]], 13 if cuenca else 15, satelite_primero=True)
+            m = mapa_base(satelite_primero=True, aoi=[aoi, cuenca] if cuenca else aoi)
             agregar_aoi(m, aoi["geom"], cuenca_geom=cuenca["geom"] if cuenca else None, cuenca_meta=cuenca)
             if red_act:
                 agregar_red_drenaje(m, red_act)
@@ -844,7 +843,8 @@ def render_tab_suelo():
         paleta = ["#e9c46a", "#f4a261", "#e76f51", "#8ab17d", "#2a9d8f", "#264653", "#b5838d", "#6d6875",
                   "#90be6d", "#43aa8b", "#577590", "#f9c74f"]
         col = {k: paleta[i % 12] for i, k in enumerate(sorted(gdf["textura"].dropna().unique()))}
-        mp = mapa_base([st.session_state["aoi"]["lat"], st.session_state["aoi"]["lon"]], 15, satelite_primero=True)
+        cuenca = st.session_state.get("cuenca")
+        mp = mapa_base(satelite_primero=True, aoi=[st.session_state["aoi"], gdf, cuenca] if cuenca else [st.session_state["aoi"], gdf])
         folium.GeoJson(
             gdf[["mukey", "muname", "compname", "textura", "textura_es", "awc_mm", "ksat_mmh", "geometry"]].to_json(),
             name="Soil units (SSURGO)",

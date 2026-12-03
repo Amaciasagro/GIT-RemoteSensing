@@ -11,6 +11,7 @@ import zipfile
 import tempfile
 import os
 
+import math
 import folium
 from folium.plugins import Draw
 import geopandas as gpd
@@ -20,6 +21,28 @@ from shapely.ops import unary_union
 from streamlit_folium import st_folium
 
 from utils.export import gdf_to_shapefile_zip, gdf_to_geojson_bytes
+
+FALLBACK_CENTER = [39.50, -98.35]
+FALLBACK_ZOOM = 5
+
+
+def _dynamic_view_and_bounds(geoms, pad_frac: float = 0.06):
+    """Compute total bounding box, dynamic center/zoom, and padded Leaflet bounds for 1..N geometries."""
+    valid_geoms = [g for g in (geoms or []) if g is not None and not g.is_empty]
+    if not valid_geoms:
+        return FALLBACK_CENTER, FALLBACK_ZOOM, None
+    union_geom = unary_union(valid_geoms) if len(valid_geoms) > 1 else valid_geoms[0]
+    min_lon, min_lat, max_lon, max_lat = union_geom.bounds
+    c_lat = 0.5 * (min_lat + max_lat)
+    c_lon = 0.5 * (min_lon + max_lon)
+    span_lat = max(max_lat - min_lat, 1e-4)
+    span_lon = max(max_lon - min_lon, 1e-4)
+    pad_lat = max(span_lat * pad_frac, 0.0004)
+    pad_lon = max(span_lon * pad_frac, 0.0004)
+    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
+    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
+    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -81,16 +104,12 @@ def render(state: dict):
             "You can draw multiple polygons one at a time."
         )
 
-        # Determine map centre
-        if aoi_list:
-            centroid = unary_union([g for _, g in aoi_list]).centroid
-            map_center = [centroid.y, centroid.x]
-            map_zoom   = 13
-        else:
-            map_center = [33.584, -101.845]
-            map_zoom   = 10
+        # Dynamically frame total bounding box of loaded polygons (or safe fallback if none)
+        map_center, map_zoom, map_bounds = _dynamic_view_and_bounds([g for _, g in aoi_list])
 
         m = folium.Map(location=map_center, zoom_start=map_zoom)
+        if map_bounds is not None:
+            m.fit_bounds(map_bounds, padding=(28, 28), max_zoom=18)
         folium.TileLayer(
             tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
             attr="Esri", name="Satellite", overlay=False,
@@ -252,15 +271,16 @@ def render(state: dict):
         st.info("No polygons loaded yet. Use one of the methods above.")
         return
 
-    # Preview map
-    combined = unary_union([g for _, g in aoi_list])
-    centroid = combined.centroid
+    # Preview map dynamically fitted to union of all loaded AOIs
+    prev_center, prev_zoom, prev_bounds = _dynamic_view_and_bounds([g for _, g in aoi_list])
     m_prev = folium.Map(
-        location=[centroid.y, centroid.x],
-        zoom_start=12,
+        location=prev_center,
+        zoom_start=prev_zoom,
         tiles="Esri.WorldImagery",
         attr="Esri",
     )
+    if prev_bounds is not None:
+        m_prev.fit_bounds(prev_bounds, padding=(28, 28), max_zoom=18)
     colors = ["#00ff88", "#ff6b35", "#4ecdc4", "#ffe66d", "#a8e6cf", "#ff8b94"]
     for idx, (name, geom) in enumerate(aoi_list):
         color = colors[idx % len(colors)]

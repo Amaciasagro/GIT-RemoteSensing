@@ -35,8 +35,7 @@ def render_tab_comparar(
         )
         # Igual mostramos los lotes actuales en el mapa
         if lotes:
-            center = bbox_lotes(lotes)
-            mapa = build_mapa(center=center, zoom=10, lotes=lotes)
+            mapa = build_mapa(lotes=lotes)
             st_folium(mapa, height=320, use_container_width=True,
                       returned_objects=[], key="mapa_comparar_solo")
         return
@@ -64,8 +63,7 @@ def render_tab_comparar(
 
     # ── Mapa con todos los lotes ─────────────────────────────
     st.markdown("#### 🗺️ Todos los lotes")
-    center = bbox_lotes(lotes_con_datos)
-    mapa = build_mapa(center=center, zoom=10, lotes=lotes_con_datos)
+    mapa = build_mapa(lotes=lotes_con_datos)
     st_folium(mapa, height=320, use_container_width=True,
               returned_objects=[], key="mapa_comparar_todos")
 
