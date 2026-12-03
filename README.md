@@ -5,21 +5,22 @@ Modular Python and Streamlit applications, spatial scripts, and notebooks connec
 ## Integrated Applications
 
 ### [`04_Geohub`](04_Geohub/) — Multi-Source Spatial & Agronomic Hub
-![Geohub](04_Geohub/assets/image1.png)
+![Geohub](04_Geohub/assets/Image1.png)
 Modular Streamlit application (`core/`, `modules/`, `services/`) bringing together area-of-interest (AOI) selection, soil layers (USDA/SSURGO), climate/weather services, and crop/remote-sensing modules in a single workflow.
 
-* ![Soil Tab](04_Geohub/assets/image2.png)
+* ![Soil Tab](04_Geohub/assets/Image2.png)
 
-* ![Climate Tab](04_Geohub/assets/image4.png)
+* ![Climate Tab](04_Geohub/assets/Image4.png)
 
-* ![Crop Tab](04_Geohub/assets/image6.png)
+* ![Crop Tab](04_Geohub/assets/Image6.png)
 
 ### [`05_Water_Model`](05_Water_Model/) — Terrain, Hydrology & Water Dynamics
 Focused workflow (`pipeline.py`, `hydro_model.py`, `geo_utils.py`, `soil_client.py`, `gee_client.py`, `map_utils.py`, `plots.py`, and `ui_tabs.py`) for exploring elevation/terrain, surface water accumulation, and environmental context.
 
-* ![Comparing Maps](05_Water_Model/assets/image1.png)
+* ![Comparing Maps](05_Water_Model/assets/Image1.png)
 
-* ![3D View](05_Water_Model/assets/image2.png)
+* ![3D View](05_Water_Model/assets/Image2.png)
+
 ---
 
 ## Foundational Modules ([`modules_base/`](modules_base/))
@@ -42,3 +43,4 @@ streamlit run 04_Geohub/app.py
 
 pip install -r 05_Water_Model/requirements.txt
 streamlit run 05_Water_Model/app_water_model.py
+```
