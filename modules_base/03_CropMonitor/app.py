@@ -221,15 +221,66 @@ def get_tile_url(aoi_json, start_date, end_date, layer, max_clouds, k, L):
 # ════════════════════════════════════════════════════════════
 FALLBACK_MAP_CENTER = [33.57, -101.85]
 FALLBACK_MAP_ZOOM = 5
+MAX_AUTO_ZOOM = 16
+FIT_PADDING_PX = (48, 48)
+
+
+class _AutoFitBounds(folium.MacroElement):
+    def __init__(self, bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM):
+        from branca.element import Template
+        super().__init__()
+        self._name = "AutoFitBounds"
+        self.bounds = bounds_sw_ne
+        self.padding = list(padding)
+        self.max_zoom = int(max_zoom)
+        self._template = Template(
+            """
+            {% macro script(this, kwargs) %}
+            (function() {
+                var m = {{ this._parent.get_name() }};
+                var b = {{ this.bounds|tojson }};
+                var pad = {{ this.padding|tojson }};
+                var mz = {{ this.max_zoom }};
+                var done = false;
+                function fitNow() {
+                    if (done) return;
+                    var el = m.getContainer();
+                    if (el && el.clientWidth > 80 && el.clientHeight > 80) {
+                        done = true;
+                        m.invalidateSize();
+                        m.fitBounds(b, {padding: pad, maxZoom: mz});
+                    }
+                }
+                if (typeof ResizeObserver !== 'undefined') {
+                    var ro = new ResizeObserver(function() { fitNow(); if (done) ro.disconnect(); });
+                    ro.observe(m.getContainer());
+                }
+                setTimeout(fitNow, 120);
+                setTimeout(fitNow, 400);
+            })();
+            {% endmacro %}
+            """
+        )
+
+
+def _aplicar_auto_fit_cm(m, bounds_sw_ne):
+    if bounds_sw_ne is None or m is None:
+        return
+    if isinstance(m, DualMap):
+        _aplicar_auto_fit_cm(m.m1, bounds_sw_ne)
+        _aplicar_auto_fit_cm(m.m2, bounds_sw_ne)
+        return
+    m.fit_bounds(bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM)
+    _AutoFitBounds(bounds_sw_ne).add_to(m)
 
 
 def calcular_encuadre_dinamico(
     aoi_geojson=None,
-    pad_frac: float = 0.06,
+    pad_frac: float = 0.20,
     fallback_center=None,
     fallback_zoom: int = FALLBACK_MAP_ZOOM,
 ):
-    """Calcula la envolvente total (bounding box), centro, zoom inicial y `bounds` con margen para el AOI."""
+    """Calcula la envolvente total (bounding box), centro, zoom Mercator conservador y `bounds` con margen amplio."""
     geoms = []
     if aoi_geojson:
         try:
@@ -247,11 +298,21 @@ def calcular_encuadre_dinamico(
     c_lon = 0.5 * (min_lon + max_lon)
     span_lat = max(max_lat - min_lat, 1e-4)
     span_lon = max(max_lon - min_lon, 1e-4)
-    pad_lat = max(span_lat * pad_frac, 0.0004)
-    pad_lon = max(span_lon * pad_frac, 0.0004)
-    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
-    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
-    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    pad_lat = max(span_lat * pad_frac, 0.0008)
+    pad_lon = max(span_lon * pad_frac, 0.0008)
+    s_lat = max(-85.0, min_lat - pad_lat)
+    n_lat = min(85.0, max_lat + pad_lat)
+    w_lon = min_lon - pad_lon
+    e_lon = max_lon + pad_lon
+
+    dlon = max(e_lon - w_lon, 1e-4)
+    zx = math.log2((420.0 * 360.0) / (256.0 * dlon))
+    merc_n = math.log(math.tan(math.pi / 4.0 + math.radians(n_lat) / 2.0))
+    merc_s = math.log(math.tan(math.pi / 4.0 + math.radians(s_lat) / 2.0))
+    dy_merc = max(abs(merc_n - merc_s) / (2.0 * math.pi), 1e-7)
+    zy = math.log2(250.0 / (256.0 * dy_merc))
+    dyn_zoom = math.floor(max(3.0, min(float(MAX_AUTO_ZOOM), min(zx, zy))) * 4.0) / 4.0
+    bounds_sw_ne = [[s_lat, w_lon], [n_lat, e_lon]]
     return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
 
 
@@ -264,9 +325,9 @@ def build_folium_map(center=None, zoom=None, aoi_geojson=None,
         fallback_center=center or FALLBACK_MAP_CENTER,
         fallback_zoom=zoom or FALLBACK_MAP_ZOOM,
     )
-    m = folium.Map(location=dyn_center, zoom_start=dyn_zoom, tiles=None)
+    m = folium.Map(location=dyn_center, zoom_start=dyn_zoom, tiles=None, zoom_snap=0.25, zoom_delta=0.5)
     if bounds_sw_ne is not None:
-        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        _aplicar_auto_fit_cm(m, bounds_sw_ne)
 
     # Basemap satelital estático (Esri)
     folium.TileLayer(
@@ -327,8 +388,7 @@ def build_dual_folium_map(center=None, zoom=None, aoi_geojson=None, url1="", url
     )
     m = DualMap(location=dyn_center, zoom_start=dyn_zoom, tiles=None)
     if bounds_sw_ne is not None:
-        m.m1.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
-        m.m2.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        _aplicar_auto_fit_cm(m, bounds_sw_ne)
 
     # Base satelital estática para ambos mapas
     base_url = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"

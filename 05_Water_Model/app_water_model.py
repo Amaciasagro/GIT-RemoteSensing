@@ -19,6 +19,7 @@ from water_model.config import CSS_GLOBAL, CSS_WATERMARK, PROF_RADICULAR_CULTIVO
 from water_model.gee_client import init_gee  # noqa: E402
 from water_model.pipeline import ejecutar_pipeline  # noqa: E402
 from water_model.guide_utils import render_tab_guia, generar_guia_pdf_bytes  # noqa: E402
+from water_model.draw_measure import init_draw_session_state  # noqa: E402
 from water_model import ui_tabs as ui  # noqa: E402
 
 st.markdown(CSS_GLOBAL, unsafe_allow_html=True)
@@ -39,6 +40,7 @@ st.markdown(
 # ── Session state ─────────────────────────────────────────
 for k, v in {"gee_ok": False, "aoi": None, "cuenca": None}.items():
     st.session_state.setdefault(k, v)
+init_draw_session_state()
 
 # ── Google Earth Engine connection ───────────────────────────
 if not st.session_state["gee_ok"]:

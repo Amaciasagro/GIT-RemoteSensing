@@ -24,10 +24,57 @@ from utils.export import gdf_to_shapefile_zip, gdf_to_geojson_bytes
 
 FALLBACK_CENTER = [39.50, -98.35]
 FALLBACK_ZOOM = 5
+MAX_AUTO_ZOOM = 16
+FIT_PADDING_PX = (48, 48)
 
 
-def _dynamic_view_and_bounds(geoms, pad_frac: float = 0.06):
-    """Compute total bounding box, dynamic center/zoom, and padded Leaflet bounds for 1..N geometries."""
+class _AutoFitBounds(folium.MacroElement):
+    def __init__(self, bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM):
+        from branca.element import Template
+        super().__init__()
+        self._name = "AutoFitBounds"
+        self.bounds = bounds_sw_ne
+        self.padding = list(padding)
+        self.max_zoom = int(max_zoom)
+        self._template = Template(
+            """
+            {% macro script(this, kwargs) %}
+            (function() {
+                var m = {{ this._parent.get_name() }};
+                var b = {{ this.bounds|tojson }};
+                var pad = {{ this.padding|tojson }};
+                var mz = {{ this.max_zoom }};
+                var done = false;
+                function fitNow() {
+                    if (done) return;
+                    var el = m.getContainer();
+                    if (el && el.clientWidth > 80 && el.clientHeight > 80) {
+                        done = true;
+                        m.invalidateSize();
+                        m.fitBounds(b, {padding: pad, maxZoom: mz});
+                    }
+                }
+                if (typeof ResizeObserver !== 'undefined') {
+                    var ro = new ResizeObserver(function() { fitNow(); if (done) ro.disconnect(); });
+                    ro.observe(m.getContainer());
+                }
+                setTimeout(fitNow, 120);
+                setTimeout(fitNow, 400);
+            })();
+            {% endmacro %}
+            """
+        )
+
+
+def _apply_auto_fit(m, bounds_sw_ne):
+    if bounds_sw_ne is None or m is None:
+        return
+    m.fit_bounds(bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM)
+    _AutoFitBounds(bounds_sw_ne).add_to(m)
+
+
+def _dynamic_view_and_bounds(geoms, pad_frac: float = 0.20):
+    """Compute total bounding box, conservative Web-Mercator zoom, and padded Leaflet bounds for 1..N geometries."""
     valid_geoms = [g for g in (geoms or []) if g is not None and not g.is_empty]
     if not valid_geoms:
         return FALLBACK_CENTER, FALLBACK_ZOOM, None
@@ -37,11 +84,21 @@ def _dynamic_view_and_bounds(geoms, pad_frac: float = 0.06):
     c_lon = 0.5 * (min_lon + max_lon)
     span_lat = max(max_lat - min_lat, 1e-4)
     span_lon = max(max_lon - min_lon, 1e-4)
-    pad_lat = max(span_lat * pad_frac, 0.0004)
-    pad_lon = max(span_lon * pad_frac, 0.0004)
-    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
-    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
-    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    pad_lat = max(span_lat * pad_frac, 0.0008)
+    pad_lon = max(span_lon * pad_frac, 0.0008)
+    s_lat = max(-85.0, min_lat - pad_lat)
+    n_lat = min(85.0, max_lat + pad_lat)
+    w_lon = min_lon - pad_lon
+    e_lon = max_lon + pad_lon
+
+    dlon = max(e_lon - w_lon, 1e-4)
+    zx = math.log2((420.0 * 360.0) / (256.0 * dlon))
+    merc_n = math.log(math.tan(math.pi / 4.0 + math.radians(n_lat) / 2.0))
+    merc_s = math.log(math.tan(math.pi / 4.0 + math.radians(s_lat) / 2.0))
+    dy_merc = max(abs(merc_n - merc_s) / (2.0 * math.pi), 1e-7)
+    zy = math.log2(250.0 / (256.0 * dy_merc))
+    dyn_zoom = math.floor(max(3.0, min(float(MAX_AUTO_ZOOM), min(zx, zy))) * 4.0) / 4.0
+    bounds_sw_ne = [[s_lat, w_lon], [n_lat, e_lon]]
     return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
 
 
@@ -107,9 +164,9 @@ def render(state: dict):
         # Dynamically frame total bounding box of loaded polygons (or safe fallback if none)
         map_center, map_zoom, map_bounds = _dynamic_view_and_bounds([g for _, g in aoi_list])
 
-        m = folium.Map(location=map_center, zoom_start=map_zoom)
+        m = folium.Map(location=map_center, zoom_start=map_zoom, zoom_snap=0.25, zoom_delta=0.5)
         if map_bounds is not None:
-            m.fit_bounds(map_bounds, padding=(28, 28), max_zoom=18)
+            _apply_auto_fit(m, map_bounds)
         folium.TileLayer(
             tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
             attr="Esri", name="Satellite", overlay=False,
@@ -278,9 +335,11 @@ def render(state: dict):
         zoom_start=prev_zoom,
         tiles="Esri.WorldImagery",
         attr="Esri",
+        zoom_snap=0.25,
+        zoom_delta=0.5,
     )
     if prev_bounds is not None:
-        m_prev.fit_bounds(prev_bounds, padding=(28, 28), max_zoom=18)
+        _apply_auto_fit(m_prev, prev_bounds)
     colors = ["#00ff88", "#ff6b35", "#4ecdc4", "#ffe66d", "#a8e6cf", "#ff8b94"]
     for idx, (name, geom) in enumerate(aoi_list):
         color = colors[idx % len(colors)]

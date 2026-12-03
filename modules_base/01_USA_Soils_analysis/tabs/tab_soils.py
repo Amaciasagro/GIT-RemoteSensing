@@ -295,8 +295,8 @@ def _calc_wpavg_all(df_horizons):
 
 # ── Unified choropleth ─────────────────────────────────────────────────────
 
-def _bounds_from_gdfs(*gdfs, pad_frac: float = 0.06):
-    """Compute total bounding box, dynamic center/zoom, and padded Leaflet bounds from GeoDataFrames."""
+def _bounds_from_gdfs(*gdfs, pad_frac: float = 0.20):
+    """Compute total bounding box, conservative Web-Mercator zoom, and padded Leaflet bounds from GeoDataFrames."""
     bounds_list = []
     for gdf in gdfs:
         if gdf is not None and not gdf.empty:
@@ -313,12 +313,64 @@ def _bounds_from_gdfs(*gdfs, pad_frac: float = 0.06):
     c_lon = 0.5 * (min_lon + max_lon)
     span_lat = max(max_lat - min_lat, 1e-4)
     span_lon = max(max_lon - min_lon, 1e-4)
-    pad_lat = max(span_lat * pad_frac, 0.0004)
-    pad_lon = max(span_lon * pad_frac, 0.0004)
-    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
-    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
-    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    pad_lat = max(span_lat * pad_frac, 0.0008)
+    pad_lon = max(span_lon * pad_frac, 0.0008)
+    s_lat = max(-85.0, min_lat - pad_lat)
+    n_lat = min(85.0, max_lat + pad_lat)
+    w_lon = min_lon - pad_lon
+    e_lon = max_lon + pad_lon
+
+    dlon = max(e_lon - w_lon, 1e-4)
+    zx = math.log2((420.0 * 360.0) / (256.0 * dlon))
+    merc_n = math.log(math.tan(math.pi / 4.0 + math.radians(n_lat) / 2.0))
+    merc_s = math.log(math.tan(math.pi / 4.0 + math.radians(s_lat) / 2.0))
+    dy_merc = max(abs(merc_n - merc_s) / (2.0 * math.pi), 1e-7)
+    zy = math.log2(250.0 / (256.0 * dy_merc))
+    dyn_zoom = math.floor(max(3.0, min(16.0, min(zx, zy))) * 4.0) / 4.0
+    bounds_sw_ne = [[s_lat, w_lon], [n_lat, e_lon]]
     return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
+
+
+def _apply_auto_fit_soil(m, bounds_sw_ne):
+    from branca.element import MacroElement, Template
+
+    if bounds_sw_ne is None or m is None:
+        return
+    m.fit_bounds(bounds_sw_ne, padding=(48, 48), max_zoom=16)
+
+    class _SoilAutoFit(MacroElement):
+        def __init__(self, b):
+            super().__init__()
+            self._name = "AutoFitBounds"
+            self.bounds = b
+            self._template = Template(
+                """
+                {% macro script(this, kwargs) %}
+                (function() {
+                    var m = {{ this._parent.get_name() }};
+                    var b = {{ this.bounds|tojson }};
+                    var done = false;
+                    function fitNow() {
+                        if (done) return;
+                        var el = m.getContainer();
+                        if (el && el.clientWidth > 80 && el.clientHeight > 80) {
+                            done = true;
+                            m.invalidateSize();
+                            m.fitBounds(b, {padding: [48, 48], maxZoom: 16});
+                        }
+                    }
+                    if (typeof ResizeObserver !== 'undefined') {
+                        var ro = new ResizeObserver(function() { fitNow(); if (done) ro.disconnect(); });
+                        ro.observe(m.getContainer());
+                    }
+                    setTimeout(fitNow, 120);
+                    setTimeout(fitNow, 400);
+                })();
+                {% endmacro %}
+                """
+            )
+
+    _SoilAutoFit(bounds_sw_ne).add_to(m)
 
 
 def _build_unified_map(layer_key, gdf_clipped, gdf_field, df_texture, gdf_wpavg):
@@ -326,9 +378,10 @@ def _build_unified_map(layer_key, gdf_clipped, gdf_field, df_texture, gdf_wpavg)
     m = folium.Map(
         location=map_center,
         zoom_start=map_zoom, tiles="Esri.WorldImagery", attr="Esri",
+        zoom_snap=0.25, zoom_delta=0.5,
     )
     if map_bounds is not None:
-        m.fit_bounds(map_bounds, padding=(28, 28), max_zoom=18)
+        _apply_auto_fit_soil(m, map_bounds)
     folium.GeoJson(
         gdf_field.__geo_interface__,
         style_function=lambda _: {"color": "white", "weight": 2.5, "fillOpacity": 0},

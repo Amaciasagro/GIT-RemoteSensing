@@ -3,10 +3,71 @@ import math
 import numpy as np
 import folium
 from folium import plugins
+from branca.element import MacroElement, Template
 import branca.colormap as bcm
 
 FALLBACK_CENTRO = [39.50, -98.35]
 FALLBACK_ZOOM = 4
+MAX_AUTO_ZOOM = 16
+FIT_PADDING_PX = (48, 48)
+
+
+class _AutoFitBounds(MacroElement):
+    """Re-runs invalidateSize() + fitBounds() once as soon as the map container has visible dimensions."""
+
+    def __init__(self, bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM):
+        super().__init__()
+        self._name = "AutoFitBounds"
+        self.bounds = bounds_sw_ne
+        self.padding = list(padding)
+        self.max_zoom = int(max_zoom)
+        self._template = Template(
+            """
+            {% macro script(this, kwargs) %}
+            (function() {
+                var m = {{ this._parent.get_name() }};
+                var b = {{ this.bounds|tojson }};
+                var pad = {{ this.padding|tojson }};
+                var mz = {{ this.max_zoom }};
+                var done = false;
+                function fitNow() {
+                    if (done) return;
+                    var el = m.getContainer();
+                    if (el && el.clientWidth > 80 && el.clientHeight > 80) {
+                        done = true;
+                        m.invalidateSize();
+                        m.fitBounds(b, {padding: pad, maxZoom: mz});
+                    }
+                }
+                if (typeof ResizeObserver !== 'undefined') {
+                    var ro = new ResizeObserver(function() {
+                        fitNow();
+                        if (done) ro.disconnect();
+                    });
+                    ro.observe(m.getContainer());
+                }
+                setTimeout(fitNow, 120);
+                setTimeout(fitNow, 400);
+            })();
+            {% endmacro %}
+            """
+        )
+
+
+def aplicar_auto_fit(m, bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM):
+    """Applies fit_bounds with comfortable padding and attaches a visibility-aware ResizeObserver re-fit."""
+    if bounds_sw_ne is None or m is None:
+        return
+    if isinstance(m, plugins.DualMap):
+        aplicar_auto_fit(m.m1, bounds_sw_ne, padding=padding, max_zoom=max_zoom)
+        aplicar_auto_fit(m.m2, bounds_sw_ne, padding=padding, max_zoom=max_zoom)
+        return
+    if hasattr(m, "fit_bounds"):
+        m.fit_bounds(bounds_sw_ne, padding=padding, max_zoom=max_zoom)
+    prev_keys = [k for k, v in getattr(m, "_children", {}).items() if getattr(v, "_name", "") == "AutoFitBounds"]
+    for k in prev_keys:
+        del m._children[k]
+    _AutoFitBounds(bounds_sw_ne, padding=padding, max_zoom=max_zoom).add_to(m)
 
 
 def _extraer_bbox_wm(item):
@@ -62,8 +123,8 @@ def _extraer_bbox_wm(item):
     return None
 
 
-def encuadre_geometria(objetos=None, pad_frac=0.06, fallback_centro=None, fallback_zoom=FALLBACK_ZOOM):
-    """Compute total bounding box, dynamic center, initial zoom, and padded `bounds_sw_ne`."""
+def encuadre_geometria(objetos=None, pad_frac=0.20, fallback_centro=None, fallback_zoom=FALLBACK_ZOOM):
+    """Computes total bounding box, center, conservative Web-Mercator zoom, and padded `bounds_sw_ne`."""
     bbox = _extraer_bbox_wm(objetos)
     if bbox is None:
         return list(fallback_centro or FALLBACK_CENTRO), int(fallback_zoom), None
@@ -72,11 +133,21 @@ def encuadre_geometria(objetos=None, pad_frac=0.06, fallback_centro=None, fallba
     c_lon = 0.5 * (min_lon + max_lon)
     span_lat = max(max_lat - min_lat, 1e-4)
     span_lon = max(max_lon - min_lon, 1e-4)
-    pad_lat = max(span_lat * pad_frac, 0.0004)
-    pad_lon = max(span_lon * pad_frac, 0.0004)
-    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
-    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
-    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    pad_lat = max(span_lat * pad_frac, 0.0008)
+    pad_lon = max(span_lon * pad_frac, 0.0008)
+    s_lat = max(-85.0, min_lat - pad_lat)
+    n_lat = min(85.0, max_lat + pad_lat)
+    w_lon = min_lon - pad_lon
+    e_lon = max_lon + pad_lon
+
+    dlon = max(e_lon - w_lon, 1e-4)
+    zx = math.log2((420.0 * 360.0) / (256.0 * dlon))
+    merc_n = math.log(math.tan(math.pi / 4.0 + math.radians(n_lat) / 2.0))
+    merc_s = math.log(math.tan(math.pi / 4.0 + math.radians(s_lat) / 2.0))
+    dy_merc = max(abs(merc_n - merc_s) / (2.0 * math.pi), 1e-7)
+    zy = math.log2(250.0 / (256.0 * dy_merc))
+    dyn_zoom = math.floor(max(3.0, min(float(MAX_AUTO_ZOOM), min(zx, zy))) * 4.0) / 4.0
+    bounds_sw_ne = [[s_lat, w_lon], [n_lat, e_lon]]
     return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
 
 ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
@@ -114,9 +185,9 @@ def mapa_base(centro=None, zoom=None, dibujo=False, satelite_primero=False, aoi=
     dyn_c, dyn_z, bounds_sw_ne = encuadre_geometria(
         aoi, fallback_centro=centro or FALLBACK_CENTRO, fallback_zoom=zoom or FALLBACK_ZOOM
     )
-    m = folium.Map(location=dyn_c, zoom_start=dyn_z, tiles=None, control_scale=True)
+    m = folium.Map(location=dyn_c, zoom_start=dyn_z, tiles=None, control_scale=True, zoom_snap=0.25, zoom_delta=0.5)
     if bounds_sw_ne is not None:
-        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        aplicar_auto_fit(m, bounds_sw_ne)
     oscuro = dict(tiles=ESRI_DARK, attr="Esri", name="Dark", show=not satelite_primero)
     gsat = dict(tiles=GOOGLE_SAT, attr="Google Satellite", name="Google Satellite", show=False)
     ghyb = dict(tiles=GOOGLE_HYB, attr="Google Hybrid", name="Google Hybrid", show=False)
@@ -169,7 +240,7 @@ def agregar_aoi(m, geom, cuenca_geom=None, cuenca_meta=None, campo_metrica=None,
     if ajustar_vista and hasattr(m, "fit_bounds"):
         _, _, bounds_sw_ne = encuadre_geometria([geom, cuenca_geom, cuenca_meta])
         if bounds_sw_ne is not None:
-            m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+            aplicar_auto_fit(m, bounds_sw_ne)
     if cuenca_meta and isinstance(cuenca_meta, dict) and cuenca_meta.get("features_geojson"):
         feats = cuenca_meta["features_geojson"].get("features", [])
         usar_mag = campo_metrica and feats and (campo_metrica in feats[0].get("properties", {}))
@@ -388,8 +459,7 @@ def mapa_comparativo_2d(res, capa_izq, capa_der, opacidad, aoi_geom, umbral, cue
     dyn_c, dyn_z, bounds_sw_ne = encuadre_geometria(objetos_encuadre)
     dm = plugins.DualMap(location=dyn_c, zoom_start=dyn_z, tiles=None, control_scale=True)
     if bounds_sw_ne is not None:
-        dm.m1.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
-        dm.m2.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        aplicar_auto_fit(dm, bounds_sw_ne)
 
     for sub_m, nom_capa, info_c in ((dm.m1, capa_izq, info_izq), (dm.m2, capa_der, info_der)):
         oscuro = dict(tiles=ESRI_DARK, attr="Esri", name="Dark", show=False)
@@ -425,3 +495,113 @@ def mapa_comparativo_2d(res, capa_izq, capa_der, opacidad, aoi_geom, umbral, cue
     dm.get_root().html.add_child(folium.Element(_html_leyenda_compacta(capa_izq, info_izq, umbral, lado="left", etiqueta_panel=etq_i)))
     dm.get_root().html.add_child(folium.Element(_html_leyenda_compacta(capa_der, info_der, umbral, lado="right", etiqueta_panel=etq_d)))
     return dm
+
+
+def construir_mapa_2d_panel(
+    res,
+    nombre_capa,
+    opacidad,
+    aoi_geom,
+    umbral,
+    cuenca_geom=None,
+    cuenca_meta=None,
+    recortar_aoi=True,
+    arr_override=None,
+    campo_metrica_sub=None,
+    etiqueta_metrica_sub=None,
+    red_drenaje=None,
+    criterio_grosor_red="grosor_px",
+    s2_rgb=None,
+    s2_fecha=None,
+    etiqueta_panel=None,
+    habilitar_dibujo=False,
+    items_semilla=None,
+    color_dibujo="#00f5d4",
+    grosor_dibujo=4,
+    habilitar_medicion=True,
+    agregar_layer_control=True,
+):
+    """
+    Builds a standalone `folium.Map` instance for one panel of the 2D comparison view
+    (never mutating or sharing a Map object across panels).
+    Supports `folium.plugins.Draw` (seeded with editable persisted shapes) and `folium.plugins.MeasureControl`.
+    """
+    from .draw_measure import poblar_feature_group_editable
+
+    info = _preparar_rgba_capa(res, nombre_capa, opacidad, recortar_aoi=recortar_aoi, arr_override=arr_override)
+    objetos_encuadre = [aoi_geom] if (recortar_aoi and cuenca_geom is None and cuenca_meta is None) else [aoi_geom, cuenca_geom, cuenca_meta, res.get("bounds")]
+    m = mapa_base(satelite_primero=True, aoi=objetos_encuadre)
+
+    if s2_rgb is not None and s2_rgb.ndim == 3:
+        etq_s2 = f"🛰️ Sentinel-2 ({s2_fecha})" if s2_fecha else "🛰️ Sentinel-2 (event date)"
+        folium.raster_layers.ImageOverlay(
+            image=s2_rgb, bounds=res["bounds"], name=etq_s2,
+            opacity=1.0, origin="upper", interactive=False, show=True,
+        ).add_to(m)
+
+    folium.raster_layers.ImageOverlay(
+        image=info["rgba"], bounds=res["bounds"], name=nombre_capa,
+        opacity=1.0, origin="upper", interactive=False,
+    ).add_to(m)
+
+    agregar_aoi(
+        m, aoi_geom,
+        cuenca_geom=cuenca_geom,
+        cuenca_meta=cuenca_meta,
+        campo_metrica=campo_metrica_sub,
+        etiqueta_metrica=etiqueta_metrica_sub,
+        ajustar_vista=False,
+    )
+    if red_drenaje is not None:
+        agregar_red_drenaje(m, red_drenaje, criterio_grosor=criterio_grosor_red)
+
+    if habilitar_dibujo:
+        fg_edit = folium.FeatureGroup(name="✏️ Drawn Geometries (Editable)", show=True)
+        poblar_feature_group_editable(fg_edit, items_semilla or [])
+        fg_edit.add_to(m)
+
+        shape_opts = {
+            "color": str(color_dibujo),
+            "weight": int(grosor_dibujo),
+            "opacity": 0.95,
+            "fillColor": str(color_dibujo),
+            "fillOpacity": 0.22,
+        }
+        line_opts = {
+            "color": str(color_dibujo),
+            "weight": int(grosor_dibujo),
+            "opacity": 0.95,
+        }
+        plugins.Draw(
+            export=False,
+            feature_group=fg_edit,
+            position="topleft",
+            show_geometry_on_click=False,
+            draw_options={
+                "polyline": {"allowIntersection": True, "metric": True, "shapeOptions": line_opts},
+                "polygon": {"allowIntersection": False, "showArea": True, "metric": True, "shapeOptions": shape_opts},
+                "rectangle": {"showArea": True, "metric": True, "shapeOptions": shape_opts},
+                "marker": True,
+                "circle": False,
+                "circlemarker": False,
+            },
+            edit_options={"edit": True, "remove": True},
+        ).add_to(m)
+
+    if habilitar_medicion:
+        plugins.MeasureControl(
+            position="topright",
+            primary_length_unit="meters",
+            secondary_length_unit="kilometers",
+            primary_area_unit="hectares",
+            secondary_area_unit="sqmeters",
+            active_color="#00f5d4",
+            completed_color="#ffbe0b",
+        ).add_to(m)
+
+    if agregar_layer_control:
+        folium.LayerControl(position="bottomright", collapsed=True).add_to(m)
+    m.get_root().html.add_child(
+        folium.Element(_html_leyenda_compacta(nombre_capa, info, umbral, lado="left", etiqueta_panel=etiqueta_panel))
+    )
+    return m

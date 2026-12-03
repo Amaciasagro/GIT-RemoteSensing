@@ -5,6 +5,7 @@
 import math
 import folium
 from folium.plugins import Draw
+from branca.element import MacroElement, Template
 import json, io, zipfile, tempfile, os
 import geopandas as gpd
 from shapely.geometry import shape, mapping
@@ -13,14 +14,60 @@ from config import COLORES_LOTES, DARK_BG
 
 FALLBACK_CENTER = [-32.0, -63.0]
 FALLBACK_ZOOM = 5
+MAX_AUTO_ZOOM = 16
+FIT_PADDING_PX = (48, 48)
+
+
+class _AutoFitBounds(MacroElement):
+    def __init__(self, bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM):
+        super().__init__()
+        self._name = "AutoFitBounds"
+        self.bounds = bounds_sw_ne
+        self.padding = list(padding)
+        self.max_zoom = int(max_zoom)
+        self._template = Template(
+            """
+            {% macro script(this, kwargs) %}
+            (function() {
+                var m = {{ this._parent.get_name() }};
+                var b = {{ this.bounds|tojson }};
+                var pad = {{ this.padding|tojson }};
+                var mz = {{ this.max_zoom }};
+                var done = false;
+                function fitNow() {
+                    if (done) return;
+                    var el = m.getContainer();
+                    if (el && el.clientWidth > 80 && el.clientHeight > 80) {
+                        done = true;
+                        m.invalidateSize();
+                        m.fitBounds(b, {padding: pad, maxZoom: mz});
+                    }
+                }
+                if (typeof ResizeObserver !== 'undefined') {
+                    var ro = new ResizeObserver(function() { fitNow(); if (done) ro.disconnect(); });
+                    ro.observe(m.getContainer());
+                }
+                setTimeout(fitNow, 120);
+                setTimeout(fitNow, 400);
+            })();
+            {% endmacro %}
+            """
+        )
+
+
+def _aplicar_auto_fit(m, bounds_sw_ne):
+    if bounds_sw_ne is None or m is None:
+        return
+    m.fit_bounds(bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM)
+    _AutoFitBounds(bounds_sw_ne).add_to(m)
 
 
 def encuadre_lotes(
     lotes: list | None,
-    pad_frac: float = 0.06,
+    pad_frac: float = 0.20,
     fallback_center: list | None = None,
     fallback_zoom: int = FALLBACK_ZOOM,
-) -> tuple[list, int, list | None]:
+) -> tuple[list, float, list | None]:
     """
     Calcula dinámicamente la envolvente total (bounding box) de uno o múltiples lotes,
     retornando `(centro_dinamico, zoom_dinamico, bounds_sw_ne_con_margen)`.
@@ -35,11 +82,21 @@ def encuadre_lotes(
     c_lon = 0.5 * (min_lon + max_lon)
     span_lat = max(max_lat - min_lat, 1e-4)
     span_lon = max(max_lon - min_lon, 1e-4)
-    pad_lat = max(span_lat * pad_frac, 0.0004)
-    pad_lon = max(span_lon * pad_frac, 0.0004)
-    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
-    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
-    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    pad_lat = max(span_lat * pad_frac, 0.0008)
+    pad_lon = max(span_lon * pad_frac, 0.0008)
+    s_lat = max(-85.0, min_lat - pad_lat)
+    n_lat = min(85.0, max_lat + pad_lat)
+    w_lon = min_lon - pad_lon
+    e_lon = max_lon + pad_lon
+
+    dlon = max(e_lon - w_lon, 1e-4)
+    zx = math.log2((420.0 * 360.0) / (256.0 * dlon))
+    merc_n = math.log(math.tan(math.pi / 4.0 + math.radians(n_lat) / 2.0))
+    merc_s = math.log(math.tan(math.pi / 4.0 + math.radians(s_lat) / 2.0))
+    dy_merc = max(abs(merc_n - merc_s) / (2.0 * math.pi), 1e-7)
+    zy = math.log2(250.0 / (256.0 * dy_merc))
+    dyn_zoom = math.floor(max(3.0, min(float(MAX_AUTO_ZOOM), min(zx, zy))) * 4.0) / 4.0
+    bounds_sw_ne = [[s_lat, w_lon], [n_lat, e_lon]]
     return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
 
 
@@ -58,9 +115,9 @@ def build_mapa(
     dyn_center, dyn_zoom, bounds_sw_ne = encuadre_lotes(
         lotes, fallback_center=center or FALLBACK_CENTER, fallback_zoom=zoom or FALLBACK_ZOOM
     )
-    m = folium.Map(location=dyn_center, zoom_start=dyn_zoom, tiles=None)
+    m = folium.Map(location=dyn_center, zoom_start=dyn_zoom, tiles=None, zoom_snap=0.25, zoom_delta=0.5)
     if bounds_sw_ne is not None:
-        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        _aplicar_auto_fit(m, bounds_sw_ne)
     folium.TileLayer(
         tiles=(
             "https://server.arcgisonline.com/ArcGIS/rest/services/"
@@ -196,9 +253,9 @@ def build_mapa_tematico(
     dyn_center, dyn_zoom, bounds_sw_ne = encuadre_lotes(
         lotes, fallback_center=center or FALLBACK_CENTER, fallback_zoom=zoom or FALLBACK_ZOOM
     )
-    m = folium.Map(location=dyn_center, zoom_start=dyn_zoom, tiles=None)
+    m = folium.Map(location=dyn_center, zoom_start=dyn_zoom, tiles=None, zoom_snap=0.25, zoom_delta=0.5)
     if bounds_sw_ne is not None:
-        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        _aplicar_auto_fit(m, bounds_sw_ne)
 
     # Satélite base
     folium.TileLayer(

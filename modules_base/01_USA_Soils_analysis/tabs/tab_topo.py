@@ -110,7 +110,7 @@ def _build_contour_html(contour_features, field_geojson_str, bounds_sw_ne,
   var FIELD    = {field_geojson_str};
   var BOUNDS   = {json.dumps(bounds_sw_ne)};
 
-  var map = L.map("leafmap");
+  var map = L.map("leafmap", {{zoomSnap: 0.25, zoomDelta: 0.5}});
   L.tileLayer(
     "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}",
     {{attribution:"Esri", maxZoom:19}}
@@ -123,12 +123,28 @@ def _build_contour_html(contour_features, field_geojson_str, bounds_sw_ne,
     style: {{color:"#00ff88", weight:2.8, fillOpacity:0.08, fillColor:"#00ff88"}}
   }}).addTo(map);
 
-  if (BOUNDS && BOUNDS.length === 2) {{
-    map.fitBounds(BOUNDS, {{padding: [28, 28], maxZoom: 18}});
-  }} else if (fieldLayer.getBounds && fieldLayer.getBounds().isValid()) {{
-    map.fitBounds(fieldLayer.getBounds(), {{padding: [28, 28], maxZoom: 18}});
-  }} else {{
-    map.setView([39.50, -98.35], 5);
+  function fitTopo() {{
+    map.invalidateSize();
+    if (BOUNDS && BOUNDS.length === 2) {{
+      map.fitBounds(BOUNDS, {{padding: [52, 52], maxZoom: 16}});
+    }} else if (fieldLayer.getBounds && fieldLayer.getBounds().isValid()) {{
+      map.fitBounds(fieldLayer.getBounds(), {{padding: [52, 52], maxZoom: 16}});
+    }} else {{
+      map.setView([39.50, -98.35], 5);
+    }}
+  }}
+  fitTopo();
+  if (typeof ResizeObserver !== "undefined") {{
+    var _fittedTopo = false;
+    var _roT = new ResizeObserver(function() {{
+      var el = map.getContainer();
+      if (!_fittedTopo && el && el.clientWidth > 80 && el.clientHeight > 80) {{
+        _fittedTopo = true;
+        fitTopo();
+        _roT.disconnect();
+      }}
+    }});
+    _roT.observe(map.getContainer());
   }}
 
   // Contour lines
@@ -189,8 +205,8 @@ def render(state: dict):
     field_geojson_str = json.dumps(gdf_field.__geo_interface__)
     tb_f = gdf_field.total_bounds
     if np.all(np.isfinite(tb_f)):
-        pad_lat = max((float(tb_f[3] - tb_f[1])) * 0.06, 0.0004)
-        pad_lon = max((float(tb_f[2] - tb_f[0])) * 0.06, 0.0004)
+        pad_lat = max((float(tb_f[3] - tb_f[1])) * 0.20, 0.0008)
+        pad_lon = max((float(tb_f[2] - tb_f[0])) * 0.20, 0.0008)
         bounds_sw_ne = [[float(tb_f[1]) - pad_lat, float(tb_f[0]) - pad_lon],
                         [float(tb_f[3]) + pad_lat, float(tb_f[2]) + pad_lon]]
     else:

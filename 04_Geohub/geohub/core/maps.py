@@ -2,6 +2,7 @@
 import math
 import folium
 from folium import plugins
+from branca.element import MacroElement, Template
 
 ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
 OSCURO = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
@@ -10,6 +11,66 @@ GOOGLE_HYB = "https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}"
 
 FALLBACK_CENTRO = [39.50, -98.35]
 FALLBACK_ZOOM = 4
+MAX_AUTO_ZOOM = 16
+FIT_PADDING_PX = (48, 48)
+
+
+class _AutoFitBounds(MacroElement):
+    """Re-runs invalidateSize() + fitBounds() once as soon as the map container has visible dimensions."""
+
+    def __init__(self, bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM):
+        super().__init__()
+        self._name = "AutoFitBounds"
+        self.bounds = bounds_sw_ne
+        self.padding = list(padding)
+        self.max_zoom = int(max_zoom)
+        self._template = Template(
+            """
+            {% macro script(this, kwargs) %}
+            (function() {
+                var m = {{ this._parent.get_name() }};
+                var b = {{ this.bounds|tojson }};
+                var pad = {{ this.padding|tojson }};
+                var mz = {{ this.max_zoom }};
+                var done = false;
+                function fitNow() {
+                    if (done) return;
+                    var el = m.getContainer();
+                    if (el && el.clientWidth > 80 && el.clientHeight > 80) {
+                        done = true;
+                        m.invalidateSize();
+                        m.fitBounds(b, {padding: pad, maxZoom: mz});
+                    }
+                }
+                if (typeof ResizeObserver !== 'undefined') {
+                    var ro = new ResizeObserver(function() {
+                        fitNow();
+                        if (done) ro.disconnect();
+                    });
+                    ro.observe(m.getContainer());
+                }
+                setTimeout(fitNow, 120);
+                setTimeout(fitNow, 400);
+            })();
+            {% endmacro %}
+            """
+        )
+
+
+def aplicar_auto_fit(m, bounds_sw_ne, padding=FIT_PADDING_PX, max_zoom=MAX_AUTO_ZOOM):
+    """Applies fit_bounds with comfortable padding and attaches a visibility-aware ResizeObserver re-fit."""
+    if bounds_sw_ne is None or m is None:
+        return
+    if isinstance(m, plugins.DualMap):
+        aplicar_auto_fit(m.m1, bounds_sw_ne, padding=padding, max_zoom=max_zoom)
+        aplicar_auto_fit(m.m2, bounds_sw_ne, padding=padding, max_zoom=max_zoom)
+        return
+    if hasattr(m, "fit_bounds"):
+        m.fit_bounds(bounds_sw_ne, padding=padding, max_zoom=max_zoom)
+    prev_keys = [k for k, v in getattr(m, "_children", {}).items() if getattr(v, "_name", "") == "AutoFitBounds"]
+    for k in prev_keys:
+        del m._children[k]
+    _AutoFitBounds(bounds_sw_ne, padding=padding, max_zoom=max_zoom).add_to(m)
 
 
 def _extraer_bbox_item(item):
@@ -53,9 +114,9 @@ def _extraer_bbox_item(item):
     return None
 
 
-def encuadre_geometria(aoi_o_geom=None, pad_frac=0.06, fallback_centro=None, fallback_zoom=FALLBACK_ZOOM):
+def encuadre_geometria(aoi_o_geom=None, pad_frac=0.20, fallback_centro=None, fallback_zoom=FALLBACK_ZOOM):
     """
-    Dynamically compute the total bounding box, center, initial zoom,
+    Dynamically compute the total bounding box, center, conservative Web-Mercator zoom,
     and padded `[[min_lat, min_lon], [max_lat, max_lon]]` bounds for Folium.
     """
     bbox = _extraer_bbox_item(aoi_o_geom)
@@ -66,11 +127,21 @@ def encuadre_geometria(aoi_o_geom=None, pad_frac=0.06, fallback_centro=None, fal
     c_lon = 0.5 * (min_lon + max_lon)
     span_lat = max(max_lat - min_lat, 1e-4)
     span_lon = max(max_lon - min_lon, 1e-4)
-    pad_lat = max(span_lat * pad_frac, 0.0004)
-    pad_lon = max(span_lon * pad_frac, 0.0004)
-    eff_span = max((span_lon + 2 * pad_lon), (span_lat + 2 * pad_lat) / max(math.cos(math.radians(c_lat)), 0.2))
-    dyn_zoom = int(max(3, min(18, math.floor(math.log2(360.0 / max(eff_span, 1e-5))))))
-    bounds_sw_ne = [[min_lat - pad_lat, min_lon - pad_lon], [max_lat + pad_lat, max_lon + pad_lon]]
+    pad_lat = max(span_lat * pad_frac, 0.0008)
+    pad_lon = max(span_lon * pad_frac, 0.0008)
+    s_lat = max(-85.0, min_lat - pad_lat)
+    n_lat = min(85.0, max_lat + pad_lat)
+    w_lon = min_lon - pad_lon
+    e_lon = max_lon + pad_lon
+
+    dlon = max(e_lon - w_lon, 1e-4)
+    zx = math.log2((420.0 * 360.0) / (256.0 * dlon))
+    merc_n = math.log(math.tan(math.pi / 4.0 + math.radians(n_lat) / 2.0))
+    merc_s = math.log(math.tan(math.pi / 4.0 + math.radians(s_lat) / 2.0))
+    dy_merc = max(abs(merc_n - merc_s) / (2.0 * math.pi), 1e-7)
+    zy = math.log2(250.0 / (256.0 * dy_merc))
+    dyn_zoom = math.floor(max(3.0, min(float(MAX_AUTO_ZOOM), min(zx, zy))) * 4.0) / 4.0
+    bounds_sw_ne = [[s_lat, w_lon], [n_lat, e_lon]]
     return [c_lat, c_lon], dyn_zoom, bounds_sw_ne
 
 
@@ -82,9 +153,9 @@ def mapa_base(centro=None, zoom=None, dibujo=False, base_preferida="Esri World I
     dyn_c, dyn_z, bounds_sw_ne = encuadre_geometria(
         aoi, fallback_centro=centro or FALLBACK_CENTRO, fallback_zoom=zoom or FALLBACK_ZOOM
     )
-    m = folium.Map(location=dyn_c, zoom_start=dyn_z, tiles=None, control_scale=True)
+    m = folium.Map(location=dyn_c, zoom_start=dyn_z, tiles=None, control_scale=True, zoom_snap=0.25, zoom_delta=0.5)
     if bounds_sw_ne is not None:
-        m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        aplicar_auto_fit(m, bounds_sw_ne)
     pref = str(base_preferida).lower()
     show_google = "google" in pref and "hyb" not in pref and "híb" not in pref
     show_hyb = "hyb" in pref or "híb" in pref
@@ -111,7 +182,7 @@ def agregar_aoi(m, geom, nombre="AOI boundary", ajustar_vista=True):
     if ajustar_vista and hasattr(m, "fit_bounds"):
         _, _, bounds_sw_ne = encuadre_geometria(geom)
         if bounds_sw_ne is not None:
-            m.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+            aplicar_auto_fit(m, bounds_sw_ne)
 
     try:
         borde_geom = mapping(shape(geom).boundary)
@@ -162,8 +233,7 @@ def mapa_dual_comparativo(centro=None, zoom=None, aoi_geom=None, cfg_izq=None, c
     )
     m = plugins.DualMap(location=dyn_c, zoom_start=dyn_z, tiles=None)
     if bounds_sw_ne is not None:
-        m.m1.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
-        m.m2.fit_bounds(bounds_sw_ne, padding=(28, 28), max_zoom=18)
+        aplicar_auto_fit(m, bounds_sw_ne)
     pref = str(base_preferida).lower()
     usar_google = "google" in pref
 
