@@ -1506,7 +1506,7 @@ def render_tab_mapa():
             recortar_aoi=recortar_aoi,
             arr_override_izq=arr_override,
             arr_override_der=arr_override_der,
-            campo_metrica_sub=campo_met_sub,
+            campo_met_sub=campo_met_sub,
             etq_met_sub=etq_met_sub,
             red_dren=red_dren if mostrar_red_2d else None,
             criterio_grosor_red=criterio_grosor_red,
