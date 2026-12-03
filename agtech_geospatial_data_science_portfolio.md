@@ -2,7 +2,7 @@
 
 **Turning spatial, soil, terrain, and climate data into intelligent agronomic solutions.**
 
-I am an **Agronomist (Agricultural Engineer)** and **GIS Analyst**, specialized in translating complex field-level agronomic needs into automated geospatial workflows (*pipelines*) and interactive minimum viable products (MVPs).
+I am an **Agronomist** and **GIS Analyst**, specialized in translating complex field-level agronomic needs into automated geospatial workflows (*pipelines*) and interactive minimum viable products (MVPs).
 
 ---
 
@@ -63,15 +63,6 @@ streamlit run 04_Geohub/app.py
 pip install -r 05_Water_Model/requirements.txt
 streamlit run 05_Water_Model/app_water_model.py
 ```
-
----
-
-## 🎓 Education & Certifications
-
-* **Agricultural Engineer** (Faculty of Agricultural Sciences - UNNE // Corrientes, Argentina).
-* **GIS Analyst Assistant** (Instituto Superior Escuela de Robótica e Inglés // Misiones, Argentina).
-* **Fundamentals of Remote Sensing** (ARSET - NASA).
-* **Data Analysis with Python for Agriculture** (UNC).
 
 ---
 
