@@ -27,7 +27,7 @@ Event-based surface and subsurface hydrological workflow (`pipeline.py`, `hydro_
 * **Impact:** Connects DEM micro-relief, restrictive soil horizons, and historical/near-real-time storm forcing to simulate runoff, ponding depths, 3D surface accumulation, and agronomic ponding thresholds.
 
 * **Comparing Maps (Slope vs. Runoff / Ponding):** ![Comparing Maps](05_Water_Model/assets/Image1.png)
-* **3D Terrain & Water Accumulation View:** ![3D View](05_Water_Model/assets/Image2.png)
+* **3D Terrain & Water Accumulation View:** ![3D View](05_Water_Model/assets/Image3.gif)
 
 ---
 

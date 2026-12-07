@@ -12,13 +12,19 @@ from .geo_utils import gdf_desde_geojson, gdf_desde_archivo, normalizar_aoi, nor
 from .gee_client import obtener_textura_s2_evento, obtener_textura_esri_malla, obtener_textura_google_malla
 from .map_utils import (
     mapa_base, agregar_aoi, agregar_red_drenaje, mapa_resultado, mapa_comparativo_2d,
-    construir_mapa_2d_panel, CAPAS, TERRENO, VERDES, CALIDOS, HUMEDAD,
+    CAPAS, TERRENO, VERDES, CALIDOS, HUMEDAD,
 )
 from .draw_measure import (
-    init_draw_session_state, reset_draw_session_state, deshacer_ultimo_trazo,
-    sincronizar_semilla_si_cambia_mapa, reconciliar_dibujos_folium,
-    construir_feature_group_sincronizado, calcular_metricas_dibujos,
-    construir_dataframe_metricas, exportar_dibujos_geojson_bytes, figura_perfil_linea,
+    init_draw_session_state,
+    reset_draw_session_state,
+    deshacer_ultimo_trazo,
+    sincronizar_estado_desde_componente,
+    render_comparacion_2d_sincronizada,
+    calcular_metricas_dibujos,
+    construir_dataframe_metricas,
+    exportar_dibujos_geojson_bytes,
+    figura_perfil_linea,
+    incrementar_version_dibujos_vertices,
 )
 from .pipeline import limpiar_resultados, listar_eventos_chirps, extraer_detalle_evento, obtener_cuenca_wbd_gee, obtener_red_drenaje
 from . import plots
@@ -37,6 +43,7 @@ def _fijar_aoi(fn):
     except Exception as e:  # noqa: BLE001
         st.error(f"Invalid AOI: {e}")
         return False
+    reset_draw_session_state(reset_camera=True)
     limpiar_resultados()
     return True
 
@@ -399,7 +406,7 @@ def render_tab_configuracion():
         st.session_state["aoi"] = None
         st.session_state["cuenca"] = None
         st.session_state.pop("red_drenaje", None)
-        reset_draw_session_state()
+        reset_draw_session_state(reset_camera=True)
         limpiar_resultados()
         st.rerun()
 
@@ -1301,11 +1308,11 @@ def render_tab_mapa():
     c_modo, c_tl, c_s2, c_op = st.columns([1.8, 1.15, 1.35, 0.9])
     modo_comp = c_modo.radio(
         "Display mode",
-        ["🗺️ Single map", "🔀 Compare 2 maps + ✏️ Draw & Measure"],
+        ["🗺️ Single map", "🔀 Compare 2 maps"],
         index=1,
         horizontal=True,
         key="mapa2d_modo_vis",
-        help="Compare two thematic layers side-by-side with synchronized interactive drawing, EPSG:5070 measurement and rasterio extraction, or view a single map.",
+        help="Compare any two thematic layers side-by-side with real-time bidirectional pan/zoom sync and freehand pencil drawing on both maps, or view a single map.",
     )
     es_comparacion = modo_comp.startswith("🔀")
     modo_tl = c_tl.checkbox(
@@ -1330,22 +1337,20 @@ def render_tab_mapa():
         )
         capa_der = None
     else:
-        idx_def_izq = lista_capas.index("⛰️ Slope (%)") if "⛰️ Slope (%)" in lista_capas else 0
-        idx_def_der = lista_capas.index("💧 Accumulated water depth (mm)") if "💧 Accumulated water depth (mm)" in lista_capas else min(2, len(lista_capas) - 1)
         col_m1, col_m2 = st.columns(2)
         capa = col_m1.selectbox(
-            "Thematic variable 1 (Left — Main / Drawing map)",
+            "Thematic variable — Left map",
             lista_capas,
-            index=idx_def_izq,
+            index=0,
             key="mapa2d_capa_izq",
-            help="Primary thematic variable where interactive drawing, editing and deletion take place (e.g. Slope %).",
+            help="Select any thematic variable to display and annotate on the left map.",
         )
         capa_der = col_m2.selectbox(
-            "Thematic variable 2 (Right — Synchronized map)",
+            "Thematic variable — Right map",
             lista_capas,
-            index=idx_def_der,
+            index=min(2, len(lista_capas) - 1),
             key="mapa2d_capa_der",
-            help="Secondary thematic variable that automatically mirrors all drawn geometries and styles (e.g. Accumulated depth or Runoff).",
+            help="Select any thematic variable to display and annotate on the right map.",
         )
 
     s2_rgb_2d, s2_fecha_2d = None, None
@@ -1562,322 +1567,225 @@ def _render_comparacion_y_medicion_2d(
     sufijo_key,
 ):
     """
-    Renders the synchronized 2D comparison workspace with `folium.plugins.Draw` + `MeasureControl`,
-    real-time cross-map geometry synchronization, EPSG:5070 distance/area measurement,
-    rasterio profile/zonal sampling, agronomic/hydrological inferences, and CSV/GeoJSON export.
+    Renders the side-by-side 2D thematic comparison workspace over any pair of `CAPAS`
+    with real-time bidirectional camera sync (persisted in `st.session_state`) and
+    simple bidirectional freehand pencil controls on both maps.
     """
-    init_draw_session_state()
-    aoi_geom = st.session_state["aoi"]["geom"]
+    _ = (s2_fecha_2d, usar_s2_2d, sufijo_key)
+    aoi_info = st.session_state["aoi"]
+    aoi_id = str(aoi_info["id"])
+    aoi_geom = aoi_info["geom"]
     cuenca_geom = cuenca["geom"] if cuenca else None
 
-    st.markdown(
-        "<div style='background:rgba(0,245,212,.08);border:1px solid #1f3d63;border-left:4px solid #00f5d4;"
-        "border-radius:8px;padding:8px 14px;margin:4px 0 10px 0;font-size:13px;color:#dce6f2'>"
-        "📐 <b>Synchronized 2D Drawing & Hydrological Measurement Studio:</b> Draw, edit or delete lines, "
-        "polygons/rectangles or markers on <b>Map 1 (Left)</b> using the top-left toolbar — every geometry "
-        "persists in session and mirrors automatically onto <b>Map 2 (Right)</b> with identical style, "
-        "computing <b>EPSG:5070</b> lengths/areas, <b>rasterio</b> profiles/zonal statistics and agronomic inferences."
-        "</div>",
-        unsafe_allow_html=True,
+    sincronizar_estado_desde_componente(
+        aoi_id=aoi_id,
+        default_color=str(st.session_state.get("wm_draw_default_color", "#00f5d4")),
+        default_weight=int(st.session_state.get("wm_draw_default_weight", 4)),
+    )
+    st.caption(
+        "🧭 Pan/zoom on either map moves both. 📐 Use the **top-left toolbar** (line, polygon, rectangle, marker; edit/delete on the left map) "
+        "for EPSG:5070 measurements, profiles and inferences. ✏️ Turn on **Freehand pencil** to sketch on either map without vertices."
     )
 
-    tb1, tb2, tb3, tb4, tb5 = st.columns([2.0, 0.75, 1.05, 0.85, 0.85])
-    submodo_comp = tb1.radio(
-        "2D comparison engine",
-        ["✏️ Synchronized Draw & Measure (2 Maps)", "🔗 Classic Linked DualMap (Pan/Zoom only)"],
-        horizontal=True,
-        key="wm_dm_submodo_comp",
-        help="Use 'Synchronized Draw & Measure' for full interactive drawing, editing, measurement and cross-map geometry sync.",
+    tb1, tb2, tb3, tb4, tb5 = st.columns(
+        [1.25, 0.75, 1.25, 0.9, 0.9],
+        vertical_alignment="bottom",
+    )
+    lapiz_activo = tb1.toggle(
+        "✏️ Freehand pencil",
+        key="wm_pencil_enabled",
+        help="When active, press and drag on either map (left or right) to draw freehand strokes synced across both maps. Turn off to pan with the mouse.",
     )
     color_trazo = tb2.color_picker(
-        "Stroke color",
+        "Color",
         value=str(st.session_state.get("wm_draw_default_color", "#00f5d4")),
         key="wm_dm_color_picker",
-        help="Active color applied to newly drawn lines, polygons and markers.",
+        help="Color applied to new freehand strokes.",
     )
     st.session_state["wm_draw_default_color"] = color_trazo
 
     grosor_trazo = int(tb3.slider(
-        "Line width (px)",
+        "Thickness (px)",
         min_value=1,
-        max_value=10,
+        max_value=12,
         value=int(st.session_state.get("wm_draw_default_weight", 4)),
         step=1,
         key="wm_dm_grosor_slider",
-        help="Stroke thickness (px) applied to newly drawn lines and polygons.",
+        help="Stroke width (px) applied to new freehand strokes.",
     ))
     st.session_state["wm_draw_default_weight"] = grosor_trazo
 
-    n_actuales = len(st.session_state.get("wm_draw_items", []))
-    with tb4:
-        st.markdown("<div style='height:24px'></div>", unsafe_allow_html=True)
-        if st.button(
-            "↩️ Undo last",
-            use_container_width=True,
-            disabled=(n_actuales == 0),
-            key="wm_dm_btn_undo",
-            help="Removes the last drawn geometry from both maps.",
-        ):
-            if deshacer_ultimo_trazo():
-                st.rerun()
-    with tb5:
-        st.markdown("<div style='height:24px'></div>", unsafe_allow_html=True)
-        if st.button(
-            "🗑️ Clear all",
-            use_container_width=True,
-            disabled=(n_actuales == 0),
-            key="wm_dm_btn_clear",
-            help="Deletes all drawn geometries and clears the measurement tables.",
-        ):
-            reset_draw_session_state()
+    n_trazos = len(st.session_state.get("wm_freehand_strokes", [])) + len(st.session_state.get("wm_draw_items", []))
+    if tb4.button(
+        "↩️ Undo last",
+        width="stretch",
+        disabled=(n_trazos == 0),
+        key="wm_dm_btn_undo",
+        help="Removes the last freehand stroke or drawn geometry from both maps.",
+    ):
+        if deshacer_ultimo_trazo():
             st.rerun()
 
-    if submodo_comp.startswith("🔗"):
-        mp_comp = mapa_comparativo_2d(
-            r, capa_izq, capa_der, op, aoi_geom, r["umbral"],
-            cuenca_geom=cuenca_geom,
-            cuenca_meta=cuenca,
-            recortar_aoi=recortar_aoi,
-            arr_override_izq=arr_override_izq,
-            arr_override_der=arr_override_der,
-            campo_metrica_sub=campo_met_sub,
-            etiqueta_metrica_sub=etq_met_sub,
-            red_drenaje=red_dren,
-            criterio_grosor_red=criterio_grosor_red,
-            s2_rgb=s2_rgb_2d,
-            s2_fecha=s2_fecha_2d,
-            subtitulo_izq=sub_tl_izq,
-            subtitulo_der=sub_tl_der,
-        )
-        st_folium(
-            mp_comp, height=560, use_container_width=True, returned_objects=[],
-            key=f"mapa_comp_{capa_izq}_{capa_der}_{recortar_aoi}_{usar_s2_2d}_{sufijo_key}",
-        )
-        return
+    if tb5.button(
+        "🗑️ Clear all",
+        width="stretch",
+        disabled=(n_trazos == 0),
+        key="wm_dm_btn_clear",
+        help="Clears all freehand strokes and drawn geometries from both maps.",
+    ):
+        reset_draw_session_state(reset_camera=False)
+        st.rerun()
 
-    seed_rev = int(st.session_state.get("wm_draw_seed_rev", 0))
-    firma_base_izq = (
-        f"{st.session_state['aoi']['id']}_{capa_izq}_{op:.2f}_{recortar_aoi}_{usar_s2_2d}_"
-        f"{sufijo_key}_{color_trazo}_{grosor_trazo}_r{seed_rev}"
-    )
-    sincronizar_semilla_si_cambia_mapa(firma_base_izq)
-
-    etq_i = f"Map 1 (Draw/Edit) · {sub_tl_izq}" if sub_tl_izq else "Map 1 · Draw & Edit"
-    etq_d = f"Map 2 (Synced) · {sub_tl_der}" if sub_tl_der else "Map 2 · Synced Mirror"
-
-    col_map_izq, col_map_der = st.columns(2)
-
-    with col_map_izq:
-        st.caption(f"✏️ **Primary Map (Draw / Edit / Delete):** `{capa_izq}`")
-        m_izq = construir_mapa_2d_panel(
-            res=r,
-            nombre_capa=capa_izq,
-            opacidad=op,
-            aoi_geom=aoi_geom,
-            umbral=r["umbral"],
-            cuenca_geom=cuenca_geom,
-            cuenca_meta=cuenca,
-            recortar_aoi=recortar_aoi,
-            arr_override=arr_override_izq,
-            campo_metrica_sub=campo_met_sub,
-            etiqueta_metrica_sub=etq_met_sub,
-            red_drenaje=red_dren,
-            criterio_grosor_red=criterio_grosor_red,
-            s2_rgb=s2_rgb_2d,
-            s2_fecha=s2_fecha_2d,
-            etiqueta_panel=etq_i,
-            habilitar_dibujo=True,
-            items_semilla=st.session_state.get("wm_draw_seed", []),
-            color_dibujo=color_trazo,
-            grosor_dibujo=grosor_trazo,
-            habilitar_medicion=True,
-            agregar_layer_control=True,
-        )
-        out_izq = st_folium(
-            m_izq,
-            height=535,
-            use_container_width=True,
-            returned_objects=["all_drawings", "last_active_drawing"],
-            key=f"wm_dm_map1_{firma_base_izq}",
-        )
-
-    reconciliar_dibujos_folium(
-        out_izq.get("all_drawings") if isinstance(out_izq, dict) else None,
-        default_color=color_trazo,
-        default_weight=grosor_trazo,
-    )
     items_activos = list(st.session_state.get("wm_draw_items", []))
     metricas_dib, perfiles_dib = calcular_metricas_dibujos(items_activos, r, st.session_state.get("grid"))
     met_por_uid = {m["uid"]: m for m in metricas_dib}
 
-    with col_map_der:
-        st.caption(f"🔄 **Synchronized Mirror Map ({len(items_activos)} active shape(s)):** `{capa_der}`")
-        m_der = construir_mapa_2d_panel(
-            res=r,
-            nombre_capa=capa_der,
-            opacidad=op,
-            aoi_geom=aoi_geom,
-            umbral=r["umbral"],
-            cuenca_geom=cuenca_geom,
-            cuenca_meta=cuenca,
-            recortar_aoi=recortar_aoi,
-            arr_override=arr_override_der,
-            campo_metrica_sub=campo_met_sub,
-            etiqueta_metrica_sub=etq_met_sub,
-            red_drenaje=red_dren,
-            criterio_grosor_red=criterio_grosor_red,
-            s2_rgb=s2_rgb_2d,
-            s2_fecha=s2_fecha_2d,
-            etiqueta_panel=etq_d,
-            habilitar_dibujo=False,
-            habilitar_medicion=True,
-            agregar_layer_control=False,
-        )
-        fg_sync_der = construir_feature_group_sincronizado(items_activos, met_por_uid)
-        lc_der = folium.LayerControl(position="bottomright", collapsed=True)
-        firma_base_der = f"{st.session_state['aoi']['id']}_{capa_der}_{op:.2f}_{recortar_aoi}_{usar_s2_2d}_{sufijo_key}"
-        st_folium(
-            m_der,
-            height=535,
-            use_container_width=True,
-            feature_group_to_add=fg_sync_der,
-            layer_control=lc_der,
-            returned_objects=[],
-            key=f"wm_dm_map2_{firma_base_der}",
-        )
+    render_comparacion_2d_sincronizada(
+        res=r,
+        capa_izq=capa_izq,
+        capa_der=capa_der,
+        opacidad=op,
+        aoi_id=aoi_id,
+        aoi_geom=aoi_geom,
+        umbral=r["umbral"],
+        cuenca_geom=cuenca_geom,
+        cuenca_meta=cuenca,
+        recortar_aoi=recortar_aoi,
+        arr_override_izq=arr_override_izq,
+        arr_override_der=arr_override_der,
+        campo_metrica_sub=campo_met_sub,
+        etiqueta_metrica_sub=etq_met_sub,
+        red_drenaje=red_dren,
+        criterio_grosor_red=criterio_grosor_red,
+        s2_rgb=s2_rgb_2d,
+        subtitulo_izq=sub_tl_izq,
+        subtitulo_der=sub_tl_der,
+        pencil_enabled=bool(lapiz_activo),
+        pencil_color=color_trazo,
+        pencil_weight=grosor_trazo,
+        vertex_items=items_activos,
+        metricas_por_uid=met_por_uid,
+        idioma="en",
+    )
+
+    _render_panel_metricas_vertices(r, items_activos, metricas_dib, perfiles_dib, idioma="en")
+
+
+def _render_panel_metricas_vertices(r, items_activos, metricas_dib, perfiles_dib, idioma="en"):
+    """Measurement cards, label/style manager, longitudinal profiles, metrics table, inferences and exports for vertex geometries."""
+    es = idioma == "es"
+
+    def T(en, sp):
+        return sp if es else en
 
     if not items_activos:
-        st.info(
-            "👆 **No geometries drawn yet.** Use the drawing toolbar on **Map 1 (top-left)** to draw:\n"
-            "- **Polyline (`Línea 1`, `Línea 2`, …):** extracts EPSG:5070 length (m), longitudinal DEM profile, ΔZ drop, slope (%) and runoff/depth (mm).\n"
-            "- **Polygon / Rectangle (`Zona 1`, `Zona 2`, …):** computes EPSG:5070 area (ha), zonal statistics and estimated runoff / ponded volumes (m³).\n"
-            "- **Marker (`Punto 1`, …):** extracts exact WGS84 coordinates and local raster values.\n"
-            "*(Tip: You can also use the top-right ruler icon on either map for quick interactive distance/area checks.)*"
-        )
+        st.info(T(
+            "👆 **No vertex geometries yet.** Use the toolbar (top-left of either map): **Polyline** → EPSG:5070 length, DEM profile, ΔZ, slope and runoff/depth; "
+            "**Polygon / Rectangle** → area (ha), zonal stats and runoff/ponded volumes (m³); **Marker** → coordinates and local raster values.",
+            "👆 **Aún no hay geometrías por vértices.** Use la barra (arriba a la izquierda de cualquier mapa): **Polilínea** → longitud EPSG:5070, perfil DEM, ΔZ, pendiente y escorrentía/lámina; "
+            "**Polígono / Rectángulo** → área (ha), estadísticas zonales y volúmenes (m³); **Marcador** → coordenadas y valores puntuales.",
+        ))
         return
 
     n_pts = sum(1 for m in metricas_dib if m["geom_type"] == "Point")
     n_lns = sum(1 for m in metricas_dib if m["geom_type"] == "LineString")
     n_pols = sum(1 for m in metricas_dib if m["geom_type"] == "Polygon")
-    long_lineas_m = sum(m["length_m"] for m in metricas_dib if m["geom_type"] == "LineString" and np.isfinite(m["length_m"]))
-    area_zonas_ha = sum(m["area_ha"] for m in metricas_dib if m["geom_type"] == "Polygon" and np.isfinite(m["area_ha"]))
-    vol_esc_tot = sum(m["vol_escorrentia_m3"] for m in metricas_dib if m["geom_type"] == "Polygon" and np.isfinite(m["vol_escorrentia_m3"]))
-    vol_lam_tot = sum(m["vol_lamina_m3"] for m in metricas_dib if m["geom_type"] == "Polygon" and np.isfinite(m["vol_lamina_m3"]))
+    long_m = sum(m["length_m"] for m in metricas_dib if m["geom_type"] == "LineString" and np.isfinite(m["length_m"]))
+    area_ha = sum(m["area_ha"] for m in metricas_dib if m["geom_type"] == "Polygon" and np.isfinite(m["area_ha"]))
+    vol_esc = sum(m["vol_escorrentia_m3"] for m in metricas_dib if m["geom_type"] == "Polygon" and np.isfinite(m["vol_escorrentia_m3"]))
+    vol_lam = sum(m["vol_lamina_m3"] for m in metricas_dib if m["geom_type"] == "Polygon" and np.isfinite(m["vol_lamina_m3"]))
 
     _cols_tarjetas([
-        ("Synced geometries", f"{len(items_activos)}", "", f"{n_lns} line(s) · {n_pols} zone(s) · {n_pts} point(s)", ""),
-        ("Transect length (EPSG:5070)", f"{long_lineas_m:,.1f}", "m", f"{long_lineas_m / 1000.0:.2f} km across drawn lines", "suelo"),
-        ("Delineated area (EPSG:5070)", f"{area_zonas_ha:,.2f}", "ha", "Conus Albers Equal Area", "agua"),
-        ("Est. zone runoff / ponded vol.", f"{vol_esc_tot:,.0f}", "m³", f"Ponded surface vol.: {vol_lam_tot:,.0f} m³", "alerta"),
+        (T("Synced geometries", "Geometrías sincronizadas"), f"{len(items_activos)}", "",
+         T(f"{n_lns} line(s) · {n_pols} zone(s) · {n_pts} point(s)", f"{n_lns} línea(s) · {n_pols} zona(s) · {n_pts} punto(s)"), ""),
+        (T("Transect length (EPSG:5070)", "Longitud de líneas (EPSG:5070)"), f"{long_m:,.1f}", "m", f"{long_m / 1000.0:.2f} km", "suelo"),
+        (T("Delineated area (EPSG:5070)", "Área delimitada (EPSG:5070)"), f"{area_ha:,.2f}", "ha", "Conus Albers Equal Area", "agua"),
+        (T("Est. runoff / ponded vol.", "Vol. escorrentía / lámina est."), f"{vol_esc:,.0f}", "m³",
+         T(f"Ponded surface vol.: {vol_lam:,.0f} m³", f"Agua acumulada: {vol_lam:,.0f} m³"), "alerta"),
     ])
 
-    with st.expander("🎨 Customize Labels, Colors, Line Widths & Manage Drawn Geometries", expanded=True):
-        st.caption(
-            "Edit any **Label** (e.g. `Línea 1`, `Zona 1`, `Grass Waterway`), **Color (`#RRGGBB`)** or **Width (1–12 px)**, "
-            "or check **Delete** to remove individual shapes — changes synchronize automatically across both maps."
-        )
-        df_gestor_in = pd.DataFrame([
+    with st.expander(T("🎨 Labels, colors, widths & manage geometries", "🎨 Etiquetas, colores, grosores y gestión de geometrías"), expanded=True):
+        df_in = pd.DataFrame([
             {
                 "uid": it["uid"],
                 "Label": str(it["label"]),
                 "Type": str(it["geom_type"]),
-                "Color (#HEX)": str(it["color"]),
-                "Width (px)": int(it["weight"]),
+                "Color": str(it["color"]),
+                "Width": int(it["weight"]),
                 "Delete": False,
             }
             for it in items_activos
         ])
-        df_gestor_out = st.data_editor(
-            df_gestor_in,
+        df_out = st.data_editor(
+            df_in,
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
             disabled=["uid", "Type"],
             column_config={
                 "uid": None,
-                "Label": st.column_config.TextColumn("Label / Name", max_chars=60, required=True),
-                "Type": st.column_config.TextColumn("Geometry"),
-                "Color (#HEX)": st.column_config.TextColumn("Color (#HEX)", max_chars=7, help="Hex color such as #00f5d4, #ffbe0b or #ff595e"),
-                "Width (px)": st.column_config.NumberColumn("Line Width (px)", min_value=1, max_value=12, step=1),
-                "Delete": st.column_config.CheckboxColumn("🗑️ Delete"),
+                "Label": st.column_config.TextColumn(T("Label / Name", "Etiqueta / Nombre"), max_chars=60, required=True),
+                "Type": st.column_config.TextColumn(T("Geometry", "Geometría")),
+                "Color": st.column_config.TextColumn("Color (#HEX)", max_chars=7),
+                "Width": st.column_config.NumberColumn(T("Line width (px)", "Grosor (px)"), min_value=1, max_value=12, step=1),
+                "Delete": st.column_config.CheckboxColumn(T("🗑️ Delete", "🗑️ Eliminar")),
             },
-            key=f"wm_dm_editor_items_{len(items_activos)}_{seed_rev}",
+            key=f"wm_dm_editor_items_{int(st.session_state.get('wm_draw_ver', 0))}_{len(items_activos)}",
         )
-
-        hubo_edicion_tabla = False
-        nuevos_items_gestor = []
+        cambio = False
+        nuevos = []
         pat_hex = re.compile(r"^#[0-9a-fA-F]{6}$")
-        for row_orig, (_, row_ed) in zip(items_activos, df_gestor_out.iterrows()):
-            if bool(row_ed["Delete"]):
-                hubo_edicion_tabla = True
+        for orig, (_, row) in zip(items_activos, df_out.iterrows()):
+            if bool(row["Delete"]):
+                cambio = True
                 continue
-            etq_nueva = str(row_ed["Label"]).strip() or row_orig["label"]
-            col_cand = str(row_ed["Color (#HEX)"]).strip()
-            col_nuevo = col_cand if pat_hex.match(col_cand) else row_orig["color"]
-            w_nuevo = int(np.clip(int(row_ed["Width (px)"] or row_orig["weight"]), 1, 12))
-            if (etq_nueva != row_orig["label"]) or (col_nuevo.lower() != row_orig["color"].lower()) or (w_nuevo != int(row_orig["weight"])):
-                hubo_edicion_tabla = True
-            copia_it = copy.deepcopy(row_orig)
-            copia_it["label"] = etq_nueva
-            copia_it["color"] = col_nuevo
-            copia_it["weight"] = w_nuevo
-            nuevos_items_gestor.append(copia_it)
-
-        if hubo_edicion_tabla:
-            st.session_state["wm_draw_items"] = nuevos_items_gestor
-            st.session_state["wm_draw_seed"] = copy.deepcopy(nuevos_items_gestor)
-            st.session_state["wm_draw_seed_rev"] = seed_rev + 1
+            etq = str(row["Label"]).strip() or orig["label"]
+            col_c = str(row["Color"]).strip()
+            col_n = col_c if pat_hex.match(col_c) else orig["color"]
+            w_n = int(np.clip(int(row["Width"] or orig["weight"]), 1, 12))
+            if etq != orig["label"] or col_n.lower() != str(orig["color"]).lower() or w_n != int(orig["weight"]):
+                cambio = True
+            cp = copy.deepcopy(orig)
+            cp.update(label=etq, color=col_n, weight=w_n)
+            nuevos.append(cp)
+        if cambio:
+            st.session_state["wm_draw_items"] = nuevos
+            incrementar_version_dibujos_vertices()
             st.rerun()
 
-    lineas_con_perfil = [m for m in metricas_dib if m["geom_type"] == "LineString" and m["uid"] in perfiles_dib]
-    if lineas_con_perfil:
-        with st.expander("📈 Longitudinal Transect Profile (Elevation, Slope %, Runoff & Water Depth)", expanded=True):
-            c_lp1, c_lp2 = st.columns([2.4, 1.1])
+    lineas = [m for m in metricas_dib if m["geom_type"] == "LineString" and m["uid"] in perfiles_dib]
+    if lineas:
+        with st.expander(T("📈 Longitudinal profile (elevation, slope, runoff & depth)", "📈 Perfil longitudinal (elevación, pendiente, escorrentía y lámina)"), expanded=True):
+            c_lp1, c_lp2 = st.columns([2.4, 1.1], vertical_alignment="bottom")
 
-            def _fmt_linea_sel(x):
+            def _fmt(x):
                 dz_s = f"ΔZ = {x['delta_z_m']:+.2f} m" if np.isfinite(x["delta_z_m"]) else "ΔZ = —"
-                sl_s = f"Mean slope {x['slope_mean_pct']:.2f}%" if np.isfinite(x["slope_mean_pct"]) else "outside raster"
-                return f"{x['label']} — {x['length_m']:,.1f} m ({dz_s} · {sl_s})"
+                return f"{x['label']} — {x['length_m']:,.1f} m ({dz_s})"
 
-            lin_sel = c_lp1.selectbox(
-                "Select drawn line to inspect longitudinal profile",
-                lineas_con_perfil,
-                format_func=_fmt_linea_sel,
-                key="wm_dm_sel_linea_perfil",
+            lin_sel = c_lp1.selectbox(T("Drawn line", "Línea dibujada"), lineas, format_func=_fmt, key="wm_dm_sel_linea_perfil")
+            df_p = perfiles_dib[lin_sel["uid"]]
+            c_lp2.download_button(
+                T("⬇️ Profile (.CSV)", "⬇️ Perfil (.CSV)"),
+                data=df_p.round(3).to_csv(index=False).encode("utf-8-sig"),
+                file_name=f"profile_{lin_sel['label'].replace(' ', '_')}.csv",
+                mime="text/csv",
+                width="stretch",
+                key="wm_dm_dl_perfil_csv",
             )
-            df_p_sel = perfiles_dib[lin_sel["uid"]]
-            with c_lp2:
-                st.markdown("<div style='height:24px'></div>", unsafe_allow_html=True)
-                st.download_button(
-                    f"⬇️ Download Profile '{lin_sel['label']}' (.CSV)",
-                    data=df_p_sel.round(3).to_csv(index=False).encode("utf-8-sig"),
-                    file_name=f"transect_profile_{lin_sel['label'].replace(' ', '_')}.csv",
-                    mime="text/csv",
-                    use_container_width=True,
-                    key="wm_dm_dl_perfil_csv",
-                )
-            fig_prof = figura_perfil_linea(df_p_sel, lin_sel)
+            fig_prof = figura_perfil_linea(df_p, lin_sel)
             plots.aplicar_guia_y_zoom(fig_prof)
-            st.plotly_chart(fig_prof, use_container_width=True, config=plots.CONFIG_PLOTLY_2D, key="wm_dm_plt_perfil_linea")
+            st.plotly_chart(fig_prof, config=plots.CONFIG_PLOTLY_2D, key="wm_dm_plt_perfil_linea")
 
-    st.markdown("#### 🌾 Extracted Spatial Metrics (`EPSG:5070` + `rasterio`) & Technical Hydrological Inferences")
-    df_tabla_met = construir_dataframe_metricas(metricas_dib)
-    st.dataframe(df_tabla_met, use_container_width=True, hide_index=True)
+    st.markdown(T("#### 🌾 Spatial metrics (`EPSG:5070` + `rasterio`) & hydrological inferences",
+                  "#### 🌾 Métricas espaciales (`EPSG:5070` + `rasterio`) e inferencias hidrológicas"))
+    df_met = construir_dataframe_metricas(metricas_dib)
+    st.dataframe(df_met, hide_index=True)
 
     for m in metricas_dib:
-        borde_c = "#ff595e" if m["severidad"].startswith("🔴") else ("#ffbe0b" if m["severidad"].startswith("🟠") else "#2fd4a7")
-        resumen_dim = (
-            f"L = {m['length_m']:,.1f} m · ΔZ = {m['delta_z_m']:+.2f} m"
-            if m["geom_type"] == "LineString" and np.isfinite(m["delta_z_m"])
-            else (
-                f"Area = {m['area_ha']:,.2f} ha · Runoff vol. ≈ {m['vol_escorrentia_m3']:,.0f} m³"
-                if m["geom_type"] == "Polygon" and np.isfinite(m["vol_escorrentia_m3"])
-                else m["coords_txt"]
-            )
-        )
+        borde = "#ff595e" if m["severidad"].startswith("🔴") else ("#ffbe0b" if m["severidad"].startswith("🟠") else "#2fd4a7")
         st.markdown(
-            f"<div style='background:#111c2e;border:1px solid #1f3350;border-left:4px solid {borde_c};"
+            f"<div style='background:#111c2e;border:1px solid #1f3350;border-left:4px solid {borde};"
             f"border-radius:8px;padding:9px 14px;margin-bottom:7px;font-size:13px;color:#dce6f2'>"
-            f"<b>{m['label']}</b> <span style='color:#8da6c2'>({m['tipo_es']} · {resumen_dim})</span> — "
+            f"<b>{m['label']}</b> <span style='color:#8da6c2'>({m['tipo_es']})</span> — "
             f"<b>{m['severidad']} · {m['proceso_hidrologico']}:</b><br>"
             f"<span style='color:#cbd5e1'>{m['inferencia_tecnica']}</span></div>",
             unsafe_allow_html=True,
@@ -1885,21 +1793,22 @@ def _render_comparacion_y_medicion_2d(
 
     c_ex1, c_ex2 = st.columns(2)
     c_ex1.download_button(
-        "⬇️ Export Metrics & Technical Inferences (.CSV)",
-        data=df_tabla_met.to_csv(index=False).encode("utf-8-sig"),
-        file_name="water_model_2d_measurements_inferences.csv",
+        T("⬇️ Export metrics & inferences (.CSV)", "⬇️ Exportar métricas e inferencias (.CSV)"),
+        data=df_met.to_csv(index=False).encode("utf-8-sig"),
+        file_name="water_model_2d_measurements.csv",
         mime="text/csv",
-        use_container_width=True,
+        width="stretch",
         key="wm_dm_dl_metricas_csv",
     )
     c_ex2.download_button(
-        "⬇️ Export Drawn Geometries + Metrics (.GeoJSON)",
+        T("⬇️ Export geometries + metrics (.GeoJSON)", "⬇️ Exportar geometrías + métricas (.GeoJSON)"),
         data=exportar_dibujos_geojson_bytes(items_activos, metricas_dib),
-        file_name="water_model_2d_geometries_metrics.geojson",
+        file_name="water_model_2d_geometries.geojson",
         mime="application/geo+json",
-        use_container_width=True,
+        width="stretch",
         key="wm_dm_dl_geometrias_geojson",
     )
+
 
 
 # ── 6. Modelo 3D ─────────────────────────────────────────────────────────────
