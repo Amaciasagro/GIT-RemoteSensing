@@ -1,4 +1,4 @@
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Amaciasagro/GIT-RemoteSensing/blob/master/02_Climate_Analyzer/notebooks/02_Climatic_Analysis.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Amaciasagro/GIT-RemoteSensing/blob/main/modules_base/02_Climate_Analyzer/notebooks/02_Climatic_Analysis.ipynb)
 [![Streamlit App](https://img.shields.io/badge/-Streamlit-FF4B4B?style=flat&logo=streamlit&logoColor=white)](https://git-remotesensing-9wvgyb6zyebxouaujadipk.streamlit.app/)
 
 # 🌦️ Climate Analyzer — Interactive Climate Dashboard
@@ -97,7 +97,7 @@ Clone the repository and run it on your own computer — ideal for customization
 1. **Clone the repository:**
 ```Bash 
     git clone https://github.com/Amaciasagro/GIT-RemoteSensing.git
-    cd GIT-RemoteSensing/02_Climate_Analyzer
+    cd GIT-RemoteSensing/modules_base/02_Climate_Analyzer
 ```
 
 2. **Create a virtual environment:**
@@ -121,8 +121,8 @@ Open your browser at: http://localhost:8501
 
 ## Project Structure
 
-```
-climate_analyzer/
+```text
+02_Climate_Analyzer/
 ├── app.py                  # Entry point + tab orchestration
 ├── config.py               # Constants, GEE collections, palettes, CSS
 ├── gee_client.py           # GEE queries: ERA5, CHIRPS, thematic maps
@@ -136,6 +136,8 @@ climate_analyzer/
 │   ├── tab_balance.py      # Tab 3: Spatial water balance
 │   ├── tab_riesgos.py      # Tab 4: Thermal risk (frost/heat)
 │   └── tab_comparar.py     # Tab 5: Multi-field comparison
+├── assets/                 # Dashboard screenshots (image1.png, image2.png)
+├── notebooks/              # Exploratory notebook (02_Climatic_Analysis.ipynb)
 ├── requirements.txt
 └── README.md
 ```

@@ -13,7 +13,7 @@
 
 **GeoHub** eliminates manual multi-portal data gathering by consolidating area-of-interest (AOI) delineation, pedological characterization, meteorological time-series, and multispectral vegetation monitoring into a single interactive Streamlit application.
 
-Built with a modular architecture (`core/`, `modules/`, `services/`), it allows agronomists, vegetation managers, and spatial analysts to inspect site conditions, compare spectral changes across dates, and export standardized spatial summaries in seconds.
+Built with a modular package architecture (`geohub/core/`, `geohub/modules/`, `geohub/services/`), it allows agronomists, vegetation managers, and spatial analysts to inspect site conditions, compare spectral changes across dates, and export standardized spatial summaries in seconds.
 
 ![GeoHub Overview](assets/Image1.png)
 
@@ -60,11 +60,27 @@ Cloud-filtered **Sentinel-2 SR Harmonized** and **Landsat** spectral processing 
 ```text
 04_Geohub/
 ├── app.py                  # Main Streamlit entry point & tab orchestration
+├── README.md               # Module documentation
 ├── requirements.txt        # Module-specific Python dependencies
-├── core/                   # AOI geometry handling, CRS utilities & shared state
-├── services/               # Data clients (GEE, USDA-NRCS SDA, weather feeds)
-├── modules/                # UI & analytical workflows (Summary, Soils, Climate, Crop)
-└── assets/                 # Dashboard screenshots & visual documentation
+├── assets/                 # Dashboard screenshots (Image1.png .. Image7.png)
+└── geohub/                 # Core application package
+    ├── config.py           # Global constants, palettes & styling
+    ├── core/               # AOI geometry handling, maps, charts, sidebar, state & export
+    │   ├── aoi.py
+    │   ├── charts.py
+    │   ├── export.py
+    │   ├── maps.py
+    │   ├── sidebar.py
+    │   └── state.py
+    ├── modules/            # Analytical UI tabs (Overview, Soils, Climate, Crop)
+    │   ├── overview.py
+    │   ├── soils.py
+    │   ├── climate.py
+    │   └── crop.py
+    └── services/           # External data clients (GEE, USDA-NRCS SDA, recent weather)
+        ├── gee.py
+        ├── recent_weather.py
+        └── usda.py
 ```
 
 ---

@@ -14,11 +14,11 @@ By coupling Digital Elevation Models (DEM), **USDA-NRCS SSURGO** soil profiles, 
 
 ## Key Analytical Capabilities
 
-### 1. 🗺️ Dual-Map Spatial Comparison (Runoff, Infiltration & Drainage)
-Synchronized split-screen Folium viewer comparing event-driven hydrological outputs alongside hydrographic reference networks:
-* **Accumulated Water Depth & Ponding (mm):** Spatial distribution of surface water accumulation and depression storage across the Area of Interest (AOI).
-* **Subsurface Infiltration Dynamics (mm):** Pixel-level infiltration tracking governed by soil saturated hydraulic conductivity ($K_{\text{sat}}$), available water capacity ($\text{AWC}$), and restrictive horizons.
-* **Drainage Network Integration:** Overlays **HydroSHEDS** and **NHD** channel hierarchies scaled by discharge and flow accumulation, plus subwatershed summary statistics (mean and maximum ponding depth).
+### 1. 🗺️ Synchronized Dual-Map 2D Comparison, Freehand Sketching & Transect Profiling
+Interactive side-by-side Leaflet viewer (built with Streamlit Custom Components v2) comparing any pair of modeled thematic rasters with hydrographic reference networks:
+* **Real-Time Bidirectional Camera & Drawing:** Linked pan/zoom camera across any two selected thematic variables (ponding depth, runoff, infiltration, interflow, water table depth, soil moisture, CN, slope, DEM, NDVI, NDWI), with bidirectional freehand sketching and `Leaflet.draw` vertex tools (`EPSG:5070` lengths/areas, `rasterio` longitudinal elevation/runoff profiles, and agronomic inferences).
+* **Accumulated Water Depth & Subsurface Infiltration (mm):** Contrasts surface depression storage against pixel-level infiltration governed by saturated hydraulic conductivity ($K_{\text{sat}}$), available water capacity ($\text{AWC}$), and restrictive horizons.
+* **Drainage Network & Subwatershed Integration:** Overlays **HydroSHEDS** and **NHD** channel hierarchies scaled by discharge and flow accumulation alongside **USGS WBD** subwatershed metrics.
 
 | Split-Screen Viewer: Accumulated Water Depth vs. Infiltration |
 | :---: |
@@ -41,19 +41,26 @@ Interactive three-dimensional terrain surface modeling built with **Plotly 3D** 
 
 ```text
 05_Water_Model/
-├── app_water_model.py      # Main Streamlit entry point & application state
-├── pipeline.py             # End-to-end hydrological simulation orchestrator
-├── hydro_model.py          # Runoff generation, infiltration & ponding engine
-├── geo_utils.py            # Spatial reprojection (EPSG:5070), DEM & raster utilities
-├── soil_client.py          # USDA-NRCS SSURGO SDA soil parameter extraction
-├── gee_client.py           # Google Earth Engine Sentinel-2 & storm forcing client
-├── map_utils.py            # Split-screen Folium map & HydroSHEDS/NHD overlays
-├── plots.py                # Plotly 3D surface meshes & hydrological charts
-├── ui_tabs.py              # Modular Streamlit UI layout & interactive controls
-├── requirements.txt        # Module-specific Python dependencies
-└── assets/                 # Simulation screenshots & 3D renders
-    ├── Image1.png
-    └── Image2.png
+├── app_water_model.py          # Main Streamlit entry point & guided workflow orchestration
+├── README.md                   # Module documentation
+├── requirements.txt            # Module-specific Python dependencies
+├── assets/                     # Simulation screenshots & 3D animated render
+│   ├── Image1.png
+│   ├── Image2.png
+│   └── Image3.gif
+└── water_model/                # Hydrological engine, data services & UI package
+    ├── config.py               # Global constants, crop root depths & UI cards
+    ├── pipeline.py             # End-to-end hydrological simulation orchestrator
+    ├── hydro_model.py          # SCS-CN + Green-Ampt infiltration, 2D routing & agronomic report
+    ├── geo_utils.py            # Spatial validation, EPSG:5070 metrics & UTM grid builder
+    ├── draw_measure.py         # Bidirectional CCv2 dual-map sync, freehand pencil & rasterio profiler
+    ├── soil_client.py          # USDA-NRCS SSURGO SDA horizon & hydraulic extractor
+    ├── gee_client.py           # Google Earth Engine 3DEP DEM, Sentinel-2, CHIRPS, ERA5 & WBD/NHD
+    ├── recent_weather.py       # Near-real-time weather gap-filling & NWS/ACIS station integration
+    ├── map_utils.py            # 2D thematic rasters, color scales, WBD subwatersheds & drainage layers
+    ├── plots.py                # Plotly 3D terrain/water meshes, hyetographs & soil charts
+    ├── ui_tabs.py              # Modular Streamlit tabs (Config, Soil, Climate, Balance, 2D, 3D, Report)
+    └── guide_utils.py          # Embedded technical guide & downloadable PDF manual generator
 ```
 
 ---

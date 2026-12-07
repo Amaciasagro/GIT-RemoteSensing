@@ -2,7 +2,7 @@
 
 **Author:** Ariel Macías | Agronomist Engineer · GIS & Remote Sensing Data Scientist
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Amaciasagro/GIT-RemoteSensing/blob/master/01_USA_Soils_analysis/01_USA_Soils_analysis.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Amaciasagro/GIT-RemoteSensing/blob/main/modules_base/01_USA_Soils_analysis/Notebooks/01USA_Soils_Analysis.ipynb)
 [![Streamlit App](https://img.shields.io/badge/-Streamlit-FF4B4B?style=flat&logo=streamlit&logoColor=white)](https://git-remotesensing-abuk6upwubrppkqjc7gwmf.streamlit.app)
 
 This application is a professional **Precision Agriculture** tool designed for diagnosing agricultural fields in the United States. It integrates official **USDA-NRCS (Soil Data Mart)** data with global elevation models to generate agronomic reports and photorealistic 3D visualizations.
@@ -53,8 +53,8 @@ The code is organized in a modular way for easy maintenance:
 * `app.py`: Main entry point.
 * `tabs/`: Contains the interface logic for each section (AOI, Soils, Topo, 3D).
 * `utils/`: Calculation engines (DEM download, USDA API, file export).
-* `assets/`: Static files, logos, and base HTML maps.
-* `notebooks/`: My Jupyter testing lab.
+* `assets/`: Static files, screenshots, and base HTML maps (`image1.png`, `image2.png`, `3DDEM.html`, `contour_layer_map.html`).
+* `Notebooks/`: Jupyter testing lab (`01USA_Soils_Analysis.ipynb`).
 
 ---
 
@@ -77,7 +77,7 @@ Clone the repository and run on your own machine — ideal for customization and
 1. **Clone the repository:**
 ```bash
    git clone https://github.com/Amaciasagro/GIT-RemoteSensing.git
-   cd GIT-RemoteSensing/01_USA_Soils_analysis
+   cd GIT-RemoteSensing/modules_base/01_USA_Soils_analysis
 ```
 
 2. **Create a virtual environment:**
@@ -157,7 +157,7 @@ Contributions are welcome! Please:
 
 ## 📜 License
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+This project is distributed under the MIT License.
 
 USDA-NRCS data is public domain. Esri World Imagery and AWS Terrarium tiles are subject to their respective terms of service.
 
@@ -166,9 +166,10 @@ USDA-NRCS data is public domain. Esri World Imagery and AWS Terrarium tiles are 
 ## Contact
 
 **Ariel Macías**
+- [Portfolio Root](../../README.md)
 - [GitHub](https://github.com/Amaciasagro)
-- [LinkedIn](https://linkedin.com/in/your-profile)
-- Email: your.email@example.com
+- [LinkedIn](https://www.linkedin.com/in/ariel-macias-509b0718a)
+- Email: amacias.agro@gmail.com
 
 ---
 

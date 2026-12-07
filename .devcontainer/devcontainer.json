@@ -6,7 +6,8 @@
     "codespaces": {
       "openFiles": [
         "README.md",
-        "03_CropMonitor/app.py"
+        "04_Geohub/app.py",
+        "05_Water_Model/app_water_model.py"
       ]
     },
     "vscode": {
@@ -17,9 +18,9 @@
       ]
     }
   },
-  "updateContentCommand": "[ -f packages.txt ] && sudo apt update && sudo apt upgrade -y && sudo xargs apt install -y <packages.txt; [ -f requirements.txt ] && pip3 install --user -r requirements.txt; pip3 install --user streamlit; echo '✅ Packages installed and Requirements met'",
+  "updateContentCommand": "[ -f packages.txt ] && sudo apt update && sudo apt upgrade -y && sudo xargs apt install -y <packages.txt; [ -f 04_Geohub/requirements.txt ] && pip3 install --user -r 04_Geohub/requirements.txt; pip3 install --user streamlit; echo '✅ Packages installed and Requirements met'",
   "postAttachCommand": {
-    "server": "streamlit run 03_CropMonitor/app.py --server.enableCORS false --server.enableXsrfProtection false"
+    "server": "streamlit run 04_Geohub/app.py --server.enableCORS false --server.enableXsrfProtection false"
   },
   "portsAttributes": {
     "8501": {

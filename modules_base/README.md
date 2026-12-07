@@ -9,7 +9,7 @@ I am an **Agronomist (Agricultural Engineer)** and **GIS Analyst**, specialized 
 
 ## Featured Projects
 
-## 🌦️ [AgroClimatic Data Pipeline](https://github.com/Amaciasagro/GIT-RemoteSensing/blob/master/02_Climate_Analyzer/README.md)
+## 🌦️ [AgroClimatic Data Pipeline (`02_Climate_Analyzer`)](02_Climate_Analyzer/README.md)
 Automated Python engine for extracting and processing satellite-derived climate variables.
 * **Technologies:** Google Earth Engine (GEE), Python (Pandas, Shapely).
 * **Impact:** Implementation of a hybrid algorithmic model (ERA5 + CHIRPS) that improves the accuracy of reference evapotranspiration (Penman-Monteith ETo) and water balance calculations at field scale.
@@ -23,7 +23,7 @@ Automated Python engine for extracting and processing satellite-derived climate 
 ---
 ---
 
-## 🗺️ [Soils Spatial Analysis Module](https://github.com/Amaciasagro/GIT-RemoteSensing/blob/master/01_USA_Soils_analysis/README.md)
+## 🗺️ [Soils Spatial Analysis Module (`01_USA_Soils_analysis`)](01_USA_Soils_analysis/README.md)
 Vector geoprocessing and advanced spatial analysis workflow for soil cartography.
 * **Technologies:** GeoPandas, Matplotlib, soil data APIs.
 * **Impact:** Automated query system and structured soil databases (integrating U.S. data). Facilitates the visualization and export of key variables for territorial diagnosis and environment classification.
@@ -38,7 +38,7 @@ Vector geoprocessing and advanced spatial analysis workflow for soil cartography
 ---
 ---
 
-## 🌱 [Crop Remote Sensing Models](https://github.com/Amaciasagro/GIT-RemoteSensing/blob/master/03_CropMonitor/README.md)
+## 🌱 [Crop Remote Sensing Models (`03_CropMonitor`)](03_CropMonitor/README.md)
 Analytical modules for phenological monitoring and biomass estimation through remote sensing.
 * **Technologies:** Python, multispectral band processing.
 * **Impact:** Large-scale calculation of vegetation indices (NDVI, NDWI, EVI, SAVI) and Leaf Area Index (LAI) modeling for early anomaly detection and productivity characterization.
@@ -71,6 +71,7 @@ Analytical modules for phenological monitoring and biomass estimation through re
 ---
 
 ## 📬 Contact
+* **Portfolio Root:** [GIT-RemoteSensing](../README.md)
 * **Location:** Forest Lake, MN, USA (Available for remote projects).
-* **LinkedIn:** [Ariel Macías](https://www.linkedin.com/in/ariel-macías-509b0718a)
+* **LinkedIn:** [Ariel Macías](https://www.linkedin.com/in/ariel-macias-509b0718a)
 * **Email:** amacias.agro@gmail.com
