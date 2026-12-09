@@ -3,7 +3,7 @@
 **Event-based surface and subsurface hydrological modeling platform integrating microtopography, restrictive soil horizons, and storm forcing to simulate runoff and depression ponding.**
 
 ---
-[![Streamlit App](https://img.shields.io/badge/-Streamlit-FF4B4B?style=flat&logo=streamlit&logoColor=white)]([![Streamlit App](https://img.shields.io/badge/-Streamlit-FF4B4B?style=flat&logo=streamlit&logoColor=white)](https://git-remotesensing-6zxy3ls75v9oqzuczkhsll.streamlit.app/))
+[![Streamlit App](https://img.shields.io/badge/-Streamlit-FF4B4B?style=flat&logo=streamlit&logoColor=white)](https://git-remotesensing-6zxy3ls75v9oqzuczkhsll.streamlit.app/)
 
 
 ## Overview
