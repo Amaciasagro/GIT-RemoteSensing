@@ -3,12 +3,11 @@
 **Unified geospatial decision-support platform integrating USDA soil profiles, reanalysis climate series, and multi-temporal satellite imagery at field scale.**
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-App-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
+[![Streamlit App](https://img.shields.io/badge/-Streamlit-FF4B4B?style=flat&logo=streamlit&logoColor=white)](https://git-remotesensing-fotskteltysifyezz9kdrh.streamlit.app/)
 [![Google Earth Engine](https://img.shields.io/badge/Google%20Earth%20Engine-API-4285F4?logo=google-earth&logoColor=white)](https://earthengine.google.com/)
 [![USDA SSURGO](https://img.shields.io/badge/Data-USDA%20SSURGO%20%2F%20SoilWeb-14532D)](https://sdmdataaccess.nrcs.usda.gov/)
 
 ---
-[![Streamlit App](https://img.shields.io/badge/-Streamlit-FF4B4B?style=flat&logo=streamlit&logoColor=white)](https://git-remotesensing-fotskteltysifyezz9kdrh.streamlit.app/)
 
 ## Overview
 
